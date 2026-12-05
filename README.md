@@ -29,6 +29,17 @@
 
 從 repo 根目錄執行 lua tests/combat.test.lua。測試涵蓋脫戰再進戰時的圖示及回音提示。
 
+## 發布新版本
+
+更新 `SealEchoTW.toc` 的版本號並推送變更後，將同版本的 Git tag 推到 `origin`，讓 CurseForge 打包。以下指令以 `1.0.3` 為例。
+
+```sh
+git tag -a 1.0.3 -m "SealEchoTW 1.0.3"
+git push origin 1.0.3
+```
+
+一般分支推送可先更新原始碼。正式版的 tag 請使用 `1.0.3` 這類版本號。`.pkgmeta` 會將插件包在 `SealEchoTW` 資料夾並排除測試檔。
+
 ## 授權
 
 保留所有權利，與 CurseForge 專案設定一致。

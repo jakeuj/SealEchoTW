@@ -1,0 +1,4 @@
+package-as: SealEchoTW
+ignore:
+  - tests
+enable-nolib-creation: no
