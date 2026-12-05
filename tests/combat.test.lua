@@ -1,5 +1,5 @@
-local frames, nativeCues, nativeCounts = {}, {}, {}
-local locked, activeSpell = false, nil
+local frames, nativeCues, nativeCounts, nativeDurations = {}, {}, {}, {}
+local locked, activeSpell, activeExpiration = false, nil, nil
 local echoStacks = {}
 local now, timers = 100, {}
 local highlightSetting, highlightOptions, openedCategory
@@ -37,7 +37,8 @@ end
 function Widget:GetStatusBarTexture() return self.barTexture end
 
 function Widget:AddAuraSlot(_, _, options)
-    local spell = next(options.candidateFilters.includeSpellIDs)
+    local candidates = options.candidateFilters.includeSpellIDs
+    local spell = next(candidates)
     local button = WidgetInstance(self)
     options.initializeFrame(button)
     if button.stackRange then
@@ -45,6 +46,9 @@ function Widget:AddAuraSlot(_, _, options)
         table.insert(nativeCues[spell], button)
     elseif button.formatter then
         nativeCounts[spell] = button
+    elseif button.durationFormatter then
+        button.candidates = candidates
+        for spellID in pairs(candidates) do nativeDurations[spellID] = button end
     end
 end
 
@@ -53,6 +57,7 @@ function Widget:SetApplicationBar(bar, options)
     self.highlight = bar:GetStatusBarTexture()
 end
 function Widget:SetApplicationCount(_, options) self.formatter = options.formatter end
+function Widget:SetDurationText(_, options) self.durationFormatter = options.textFormatter end
 
 for _, method in ipairs({
     "SetSize", "SetFrameStrata", "SetMovable", "SetClampedToScreen", "RegisterForDrag",
@@ -75,14 +80,16 @@ function InCombatLockdown() return locked end
 function IsPlayerSpell() return true end
 
 UIParent = WidgetInstance()
+Enum = { NumericRuleFormatRounding = { Up = 1 } }
 C_Spell = { GetSpellTexture = function(id) return id end }
 C_StringUtil = {
     CreateNumericRuleFormatter = function()
         return {
             SetBreakpoints = function(self, rules) self.rule = rules[1] end,
-            FormatNumber = function(self, count)
-                assert(count >= self.rule.threshold and self.rule.step == 1)
-                return self.rule.format:format(count)
+            FormatNumber = function(self, value)
+                assert(value >= self.rule.threshold and self.rule.step == 1)
+                if self.rule.rounding == Enum.NumericRuleFormatRounding.Up then value = math.ceil(value) end
+                return self.rule.format:format(value)
             end,
         }
     end,
@@ -96,7 +103,7 @@ C_Timer = {
 C_UnitAuras = {
     GetPlayerAuraBySpellID = function(id)
         assert(not locked, "戰鬥鎖定時不得掃描聖印增益")
-        if id == activeSpell then return { expirationTime = 130 } end
+        if id == activeSpell and activeExpiration > now then return { expirationTime = activeExpiration } end
         if echoStacks[id] then return { applications = echoStacks[id], expirationTime = 115 } end
     end,
 }
@@ -142,7 +149,7 @@ local function LeaveCombat()
 end
 
 local function CastSeal(spell)
-    activeSpell = spell
+    activeSpell, activeExpiration = spell, now + 30
     Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", spell)
 end
 
@@ -191,6 +198,13 @@ local function DisplayedStacks(spell)
     if IsShown(button) and echoStacks[spell] then return button.formatter:FormatNumber(echoStacks[spell]) end
 end
 
+local function DisplayedDuration(spell)
+    local button = assert(nativeDurations[spell], "每個聖印等級都應有原生倒數")
+    if IsShown(button) and button.candidates[activeSpell] and activeExpiration > now then
+        return button.durationFormatter:FormatNumber(activeExpiration - now)
+    end
+end
+
 assert(loadfile(arg[1] or "SealEchoTW.lua"))()
 Fire("PLAYER_LOGIN")
 assert(SealEchoTWSettings.righteousnessStacks == 1, "舊版設定應沿用 1 層回切")
@@ -203,6 +217,7 @@ assert(IsCueLit(1311704), "開戰未掛聖印時應亮命令")
 local openerGlow = DirectHighlight(1311704)
 assert(openerGlow.texture:match("Media\\HighlightFrame$") and openerGlow.color[1] < openerGlow.color[2])
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == nil, "沒有回音的圖示應留白")
+assert(DisplayedDuration(20375) == nil and DisplayedDuration(21084) == nil, "沒有聖印時應隱藏倒數")
 CastSeal(20375)
 assert(not IsCueLit(1311704), "掛上命令後應關閉開場提示")
 echoStacks[1311703] = 2
@@ -210,9 +225,11 @@ assert(not IsCueLit(1311703), "命令回音 2 層時應維持熄燈")
 assert(DisplayedStacks(1311703) == "2", "圖示應顯示未達門檻的命令層數")
 echoStacks[1311703] = 3
 assert(IsCueLit(1311703), "命令回音滿 3 層應提示切正義")
+assert(DisplayedDuration(20375) == "30秒" and DisplayedStacks(1311703) == "3", "命令圖示應同時顯示倒數與層數")
 CastSeal(21084)
 assert(not IsCueLit(1311704), "剛切正義時應等第一刀命中")
 assert(DisplayedStacks(1311703) == "3", "換印後仍應看得到待消耗的命令回音")
+assert(DisplayedDuration(20375) == nil and DisplayedDuration(21084) == "30秒", "倒數應移到正義圖示")
 echoStacks[1311703], echoStacks[1311704] = nil, 1
 assert(IsCueLit(1311704), "正義回音應顯示回切命令的提示")
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == "1", "回切後應顯示正義第一層")
@@ -221,6 +238,7 @@ assert(not frames[1].shown, "脫戰時應隱藏提示")
 EnterCombat()
 assert(frames[1].shown, "下一場開打後，應立即重新顯示兩個聖印圖示")
 assert(IsCueLit(1311704), "尚未到期的正義回音應立即顯示回切提示")
+assert(DisplayedDuration(21084) == "30秒", "下一場應顯示尚在生效的正義聖印")
 
 CastSeal(20375)
 echoStacks[1311703], echoStacks[1311704] = 3, nil
@@ -294,4 +312,17 @@ assert(ActiveNativeHighlight(1311703).texture:match("WHITE8X8$"), "兩個聖印�
 setStacks("style gold")
 assert(ActiveNativeHighlight(1311703).blend == "ADD", "仍應可選原本的金色光暈")
 
-print("PASS: 高亮樣式、即時層數顯示、開戰補印、1–3 層回切門檻及跨戰鬥提示")
+AdvanceTime(128.25)
+assert(DisplayedDuration(20375) == "18秒", "倒數應將剩餘秒數向上取整")
+CastSeal(20920)
+assert(DisplayedDuration(20375) == "30秒", "重放另一等級的同一聖印應刷新倒數")
+activeSpell = nil
+Fire("UNIT_AURA", "player")
+assert(DisplayedDuration(20375) == nil and DisplayedStacks(1311703) == "3", "移除聖印時應只收起倒數")
+CastSeal(20293)
+AdvanceTime(158)
+assert(DisplayedDuration(21084) == "1秒", "最後一秒應可讀取")
+AdvanceTime(158.25)
+assert(DisplayedDuration(21084) == nil, "聖印到期時應隱藏倒數")
+
+print("PASS: 聖印倒數、即時層數顯示、開戰補印、1–3 層回切門檻、跨戰鬥提示及高亮樣式")

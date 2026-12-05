@@ -266,22 +266,22 @@ local function RefreshAuras()
     ReadActiveSeal()
 end
 
-local function CreateAuraDisplay(parent, echoID, initialize)
-    -- 由客戶端篩選玩家增益並繪製提示。插件不讀取戰鬥中的回音層數。
+local function CreateAuraDisplay(parent, includeSpellIDs, initialize)
+    -- 玩家增益的篩選與顯示交給客戶端。
     local display = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
     display:SetPoint("TOPLEFT")
     display:SetEnabled(false)
     display:SetAuraProcessingPolicy(CustomAuraContainerAuraProcessingPolicy.None)
     display:SetUnit("player")
-    display:AddAuraSlot("Echo", "HELPFUL", {
-        candidateFilters = { includeSpellIDs = { [echoID] = true } },
+    display:AddAuraSlot("Aura", "HELPFUL", {
+        candidateFilters = { includeSpellIDs = includeSpellIDs },
         initializeFrame = function(button)
             button:SetSize(iconSize, iconSize)
             button:SetPoint("CENTER", parent, "CENTER")
             initialize(button)
         end,
     })
-    display:SetAuraSlotEnabled("Echo", true)
+    display:SetAuraSlotEnabled("Aura", true)
     display:SetEnabled(true)
 end
 
@@ -292,7 +292,7 @@ local function CreateAuraCue(parent, echoID, minimumStacks)
         layer:SetAllPoints()
         layer:SetAlpha(style.id == settings.highlightStyle and 1 or 0)
         table.insert(style.cueFrames, layer)
-        CreateAuraDisplay(layer, echoID, function(button)
+        CreateAuraDisplay(layer, { [echoID] = true }, function(button)
             local glow = CreateFrame("StatusBar", nil, button)
             PositionHighlight(glow, button, style)
             glow:SetStatusBarTexture(style.texture)
@@ -322,10 +322,35 @@ local function CreateStackDisplays()
         local layer = CreateFrame("Frame", nil, seal.iconFrame)
         layer:SetAllPoints()
         layer:SetFrameLevel(seal.iconFrame:GetFrameLevel() + 8)
-        CreateAuraDisplay(layer, seal.echo, function(button)
+        CreateAuraDisplay(layer, { [seal.echo] = true }, function(button)
             local count = button:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
             count:SetPoint("TOPRIGHT", button, "TOPRIGHT", -2, -2)
             button:SetApplicationCount(count, { formatter = formatter })
+        end)
+    end
+end
+
+local function CreateDurationDisplays()
+    local formatter = C_StringUtil.CreateNumericRuleFormatter()
+    formatter:SetBreakpoints({ {
+        threshold = 0, format = "%d秒", step = 1, rounding = Enum.NumericRuleFormatRounding.Up,
+    } })
+    for _, seal in ipairs(seals) do
+        local includeSpellIDs = {}
+        for _, spellID in ipairs(seal.ranks) do includeSpellIDs[spellID] = true end
+
+        local layer = CreateFrame("Frame", nil, seal.iconFrame)
+        layer:SetAllPoints()
+        layer:SetFrameLevel(seal.iconFrame:GetFrameLevel() + 8)
+        CreateAuraDisplay(layer, includeSpellIDs, function(button)
+            local background = button:CreateTexture(nil, "BACKGROUND")
+            background:SetSize(27, 14)
+            background:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 2, 2)
+            background:SetColorTexture(0, 0, 0, 0.8)
+
+            local duration = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            duration:SetPoint("CENTER", background, "CENTER")
+            button:SetDurationText(duration, { textFormatter = formatter })
         end)
     end
 end
@@ -351,6 +376,10 @@ local function RefreshTalent()
             local countsReady, countError = pcall(CreateStackDisplays)
             if not countsReady then
                 print("聖印回音提示：回音層數顯示初始化失敗。", countError)
+            end
+            local durationsReady, durationError = pcall(CreateDurationDisplays)
+            if not durationsReady then
+                print("聖印回音提示：聖印倒數顯示初始化失敗。", durationError)
             end
         end
     end
