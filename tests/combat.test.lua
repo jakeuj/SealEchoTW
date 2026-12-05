@@ -3,6 +3,8 @@ local locked, activeSpell, activeExpiration = false, nil, nil
 local echoStacks = {}
 local now, timers = 100, {}
 local settingsPanel, openedCategory
+local quickMenu
+local cursorX, cursorY = 0, 0
 
 local Widget = {}
 local function WidgetInstance(parent)
@@ -22,6 +24,14 @@ function Widget:IsVisible()
 end
 function Widget:SetAlpha(alpha) self.alpha = alpha end
 function Widget:SetScript(event, callback) self[event] = callback end
+function Widget:GetScript(event) return self[event] end
+function Widget:HookScript(event, callback)
+    local original = self[event]
+    self[event] = function(...)
+        if original then original(...) end
+        callback(...)
+    end
+end
 function Widget:RegisterEvent(event) self.events[event] = true end
 function Widget:SetFrameLevel(level) self.level = level end
 function Widget:GetFrameLevel() return self.level or 0 end
@@ -30,12 +40,19 @@ function Widget:SetBlendMode(mode) self.blend = mode end
 function Widget:SetVertexColor(...) self.color = { ... } end
 function Widget:SetText(text) self.text = text end
 function Widget:GetText() return self.text or "" end
+function Widget:SetSize(width, height) self.width, self.height = width, height end
+function Widget:GetWidth() return self.width end
+function Widget:GetHeight() return self.height end
+function Widget:GetEffectiveScale() return self.scale or 1 end
+function Widget:SetChecked(checked) self.checked = checked end
+function Widget:GetChecked() return self.checked end
 function Widget:SetEnabled(enabled) self.enabled = enabled end
 function Widget:EnableMouse(enabled) self.mouseEnabled = enabled end
 function Widget:SetPoint(point, anchor, relativePoint, x, y)
     self.anchor = anchor
     self.point = point
     self.relativePoint = relativePoint
+    self.offsetX, self.offsetY = x, y
     if point == "CENTER" and anchor == UIParent then
         self.x, self.y = x, y
     end
@@ -45,16 +62,29 @@ function Widget:StartMoving() self.dragging = true end
 function Widget:StopMovingOrSizing() self.dragging = false end
 Widget.RegisterUnitEvent = Widget.RegisterEvent
 
-function Widget:SetupMenu(generator)
-    self.options = {}
-    generator(self, {
-        CreateRadio = function(_, label, isSelected, setSelected, value)
+local function MenuStub()
+    return {
+        options = {},
+        submenus = {},
+        CreateTitle = function() end,
+        CreateDivider = function() end,
+        CreateButton = function(self, label)
+            self.submenus[label] = MenuStub()
+            return self.submenus[label]
+        end,
+        CreateRadio = function(self, label, isSelected, setSelected, value)
             self.options[label] = {
                 selected = function() return isSelected(value) end,
                 select = function() setSelected(value) end,
             }
         end,
-    })
+    }
+end
+
+function Widget:SetupMenu(generator)
+    local menu = MenuStub()
+    generator(self, menu)
+    self.options = menu.options
 end
 
 function Widget:Update()
@@ -102,7 +132,8 @@ function Widget:SetApplicationCount(_, options) self.formatter = options.formatt
 function Widget:SetDurationText(_, options) self.durationFormatter = options.textFormatter end
 
 for _, method in ipairs({
-    "SetSize", "SetFrameStrata", "SetMovable", "SetClampedToScreen", "SetClampRectInsets", "RegisterForDrag",
+    "SetFrameStrata", "SetMovable", "SetClampedToScreen", "SetClampRectInsets", "RegisterForDrag",
+    "RegisterForClicks", "SetHighlightTexture",
     "SetAllPoints", "SetColorTexture", "SetTexCoord", "SetAutoFocus", "ClearFocus",
     "SetWidth", "SetWordWrap", "SetJustifyH", "ClearAllPoints",
     "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
@@ -124,8 +155,28 @@ function IsPlayerSpell() return true end
 function GetActionInfo(slot) return "spell", slot == 1 and 20375 or 21084 end
 function GetBindingKey(action) return action == "ACTIONBUTTON1" and "2" or "4" end
 function GetBindingText(key) return key end
+function GetCursorPosition() return cursorX, cursorY end
 
 UIParent = WidgetInstance()
+Minimap = WidgetInstance(UIParent)
+Minimap.x, Minimap.y, Minimap.scale = 310, 250, 1.5
+Minimap:SetSize(140, 140)
+MenuUtil = {
+    CreateContextMenu = function(owner, generator)
+        quickMenu = MenuStub()
+        generator(owner, quickMenu)
+    end,
+}
+GameTooltip = {
+    SetOwner = function(self, owner)
+        self.owner, self.lines = owner, {}
+    end,
+    IsOwned = function(self, owner) return self.owner == owner end,
+    AddLine = function() end,
+    AddDoubleLine = function(self, label, value) self.lines[label] = value end,
+    Show = function(self) self.shown = true end,
+    Hide = function(self) self.shown, self.owner = false, nil end,
+}
 Enum = { NumericRuleFormatRounding = { Up = 1 } }
 C_Spell = { GetSpellTexture = function(id) return id end }
 C_StringUtil = {
@@ -274,15 +325,31 @@ local source = arg[1] or "SealEchoTW.lua"
 local folder = source:match("^(.*[/\\])") or ""
 local addon = {}
 assert(loadfile(folder .. "Settings.lua"))("SealEchoTW", addon)
+assert(loadfile(folder .. "Minimap.lua"))("SealEchoTW", addon)
 assert(loadfile(source))("SealEchoTW", addon)
 SealEchoTWSettings = { command = "Q", righteousness = "ALT+Q", x = 120, y = -200 }
+local savedMinimap = arg[2] == "saved-minimap"
+if savedMinimap then SealEchoTWSettings.minimap = { angle = 180, hidden = true } end
 ActionButton1 = { action = 1, bindingAction = "ACTIONBUTTON1" }
 ActionButton2 = { action = 2, bindingAction = "ACTIONBUTTON2" }
 Fire("PLAYER_LOGIN")
 AdvanceTime(now)
 assert(SealEchoTWSettings.righteousnessStacks == 1, "舊版設定應沿用 1 層回切")
-SlashCmdList.SEALECHOTW("settings")
-assert(openedCategory == 7 and settingsPanel:IsVisible(), "設定指令應開啟插件設定頁")
+local minimapButton = assert(FindControls("Button", nil, Minimap)[1])
+local minimapToggle = assert(FindControls("CheckButton", nil, settingsPanel)[1])
+assert(minimapButton.anchor == Minimap)
+if savedMinimap then
+    assert(not minimapButton.shown and minimapButton.offsetX < 0, "應載入之前隱藏的圖示與拖曳位置")
+    SlashCmdList.SEALECHOTW("settings")
+    assert(not minimapToggle:GetChecked(), "設定頁應反映之前隱藏的圖示")
+    minimapToggle:SetChecked(true)
+    minimapToggle:OnClick()
+    assert(minimapButton.shown)
+else
+    assert(minimapButton.shown and minimapButton.offsetX > 0 and minimapButton.offsetY > 0, "舊存檔應預設顯示在右上方")
+    minimapButton:OnClick("LeftButton")
+end
+assert(openedCategory == 7 and settingsPanel:IsVisible(), "小地圖與斜線指令應開啟同一個設定頁")
 local stackMenu, styleMenu = unpack(FindControls("DropdownButton", nil, settingsPanel))
 assert(stackMenu.selection == "1 層" and styleMenu.selection == "亮青外框", "舊版設定應顯示預設門檻與樣式")
 assert(styleMenu.options["桃紅外框"] and styleMenu.options["亮白提示條"] and styleMenu.options["金色光暈"])
@@ -363,7 +430,10 @@ AdvanceTime(116)
 assert(IsCueLit(1311704) and not IsCueLit(1311703), "上一場的回音到期後應恢復開場補命令的提示")
 
 local setStacks = SlashCmdList.SEALECHOTW
-stackMenu.options["3 層"].select()
+minimapButton:OnClick("RightButton")
+assert(quickMenu.options["1 層"].selected(), "右鍵選單應標示目前門檻")
+quickMenu.options["3 層"].select()
+assert(stackMenu.selection == "3 層", "右鍵改門檻應同步設定頁")
 assert(SealEchoTWSettings.righteousnessStacks == 3, "應儲存每個角色選的回切層數")
 assert(IsCueLit(1311704), "沒有聖印時，省魔模式也應提醒先上命令")
 CastSeal(20375)
@@ -392,7 +462,12 @@ assert(IsCueLit(1311704), "調回預設門檻應立即顯示回切")
 
 setStacks("stacks 2")
 echoStacks[1311704] = 2
-styleMenu.options["桃紅外框"].select()
+minimapButton:OnClick("RightButton")
+local styleSubmenu = quickMenu.submenus["切印高亮樣式"]
+assert(styleSubmenu.options["亮青外框"].selected())
+assert(styleSubmenu.options["亮白提示條"] and styleSubmenu.options["金色光暈"])
+styleSubmenu.options["桃紅外框"].select()
+assert(styleMenu.selection == "桃紅外框", "右鍵改高亮應同步設定頁")
 local pink = assert(ActiveNativeHighlight(1311704), "戰鬥中應立即套用選項的高亮樣式")
 assert(pink.texture:match("Media\\HighlightFrame$") and pink.color[1] > pink.color[2])
 assert(commandGlow.color[1] > commandGlow.color[2], "頁內預覽應即時更新高亮")
@@ -455,4 +530,28 @@ move:OnClick()
 EnterCombat()
 assert(not hud.mouseEnabled and not finish.shown and not settingsPanel:IsVisible(), "進戰應退出拖曳")
 
-print("PASS: 補命令小牌、回切高亮、三種頁內預覽、聖印倒數、層數、鍵位文字及拖曳位置")
+LeaveCombat()
+minimapButton:OnEnter()
+assert(GameTooltip.shown and GameTooltip.lines["回切門檻"] == "2 層" and GameTooltip.lines["切印高亮"] == "金色光暈")
+local oldAngle = SealEchoTWSettings.minimap.angle
+cursorX, cursorY = Minimap.x * Minimap.scale, (Minimap.y - 40) * Minimap.scale
+minimapButton:OnMouseDown()
+minimapButton:OnDragStart()
+assert(not GameTooltip.shown and minimapButton.offsetY < 0 and SealEchoTWSettings.minimap.angle == oldAngle)
+minimapButton:OnDragStop()
+assert(not minimapButton.OnUpdate and math.abs(SealEchoTWSettings.minimap.angle - 270) < 0.001)
+minimapButton:OnClick("LeftButton")
+assert(not settingsPanel:IsVisible(), "放開拖曳時不應開啟設定")
+minimapButton:OnMouseDown()
+minimapButton:OnClick("LeftButton")
+minimapToggle:SetChecked(false)
+minimapToggle:OnClick()
+assert(not minimapButton.shown and SealEchoTWSettings.minimap.hidden)
+settingsPanel:Hide()
+SlashCmdList.SEALECHOTW("settings")
+assert(settingsPanel:IsVisible() and not minimapToggle:GetChecked())
+minimapToggle:SetChecked(true)
+minimapToggle:OnClick()
+assert(minimapButton.shown and not SealEchoTWSettings.minimap.hidden and minimapButton.offsetY < 0)
+
+print("PASS: 小地圖入口、快速選單、拖曳與顯示偏好，以及原有戰鬥提示與設定頁")

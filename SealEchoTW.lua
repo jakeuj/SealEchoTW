@@ -57,6 +57,7 @@ local settings, activeSeal, activeUntil, preview, moving
 local talented, nativeReady, nativeFailed, bindingsQueued
 local carriedCommandEchoUntil, waitingForRighteousnessHit
 local settingsCategory, RefreshSettings, finishMoveButton
+local UpdateMinimapVisibility
 local inCombat = false
 local commandCues = {}
 
@@ -479,6 +480,11 @@ local function OpenSettings()
     return true
 end
 
+local function SetMinimapShown(shown)
+    settings.minimap.hidden = not shown
+    if UpdateMinimapVisibility then UpdateMinimapVisibility() end
+end
+
 local function MoveFromSettings()
     if not CanMoveHUD() then return end
     if not finishMoveButton then
@@ -584,12 +590,13 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         inCombat = not not InCombatLockdown()
         SealEchoTWSettings = SealEchoTWSettings or {}
         settings = SealEchoTWSettings
+        if type(settings.minimap) ~= "table" then settings.minimap = {} end
         if not IsValidThreshold(settings.righteousnessStacks) then settings.righteousnessStacks = 1 end
         SetHighlightStyle(stylesByID[settings.highlightStyle] and settings.highlightStyle or defaultHighlight)
         RestorePosition()
         RefreshTalent()
         QueueBindings()
-        settingsCategory, RefreshSettings = addon.RegisterSettings({
+        local config = {
             values = settings,
             seals = seals,
             styles = highlightStyles,
@@ -601,7 +608,12 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             canMove = CanMoveHUD,
             move = MoveFromSettings,
             resetPosition = ResetPosition,
-        })
+            openSettings = OpenSettings,
+            setMinimapShown = SetMinimapShown,
+            minimapIcon = C_Spell.GetSpellTexture(command.ranks[1]) or command.fallbackIcon,
+        }
+        settingsCategory, RefreshSettings = addon.RegisterSettings(config)
+        UpdateMinimapVisibility = addon.RegisterMinimap(config)
     elseif not settings then
         return
     elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED"
