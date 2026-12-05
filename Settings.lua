@@ -1,4 +1,5 @@
 local _, addon = ...
+if not addon.isPaladin then return end
 
 local function Label(parent, text, x, y, font)
     local label = parent:CreateFontString(nil, "ARTWORK", font or "GameFontHighlight")
@@ -48,7 +49,11 @@ local function BindingRow(panel, config, seal, y)
             savedLabel = label
             input:SetText(label)
         end
-        current:SetText("目前顯示 " .. (seal.bindingLabel or "未綁定"))
+        if config.isActive() then
+            current:SetText("目前顯示 " .. (seal.bindingLabel or "未綁定"))
+        else
+            current:SetText(label ~= "" and ("啟用後顯示 " .. label) or "啟用後自動偵測")
+        end
     end
 
     local function SetLabel(label)
@@ -90,6 +95,7 @@ function addon.RegisterSettings(config)
         function() return config.values.righteousnessStacks end, config.setStacks)
     local style = Dropdown(panel, "切印高亮樣式", -88, styleOptions,
         function() return config.values.highlightStyle end, config.setStyle)
+    local status = Label(panel, "", 24, -120, "GameFontNormalSmall")
 
     Label(panel, "快捷鍵文字", 24, -142, "GameFontNormalLarge")
     Label(panel, "留空會使用自動偵測。此設定只改 HUD 顯示的文字。", 24, -169, "GameFontHighlightSmall")
@@ -101,10 +107,16 @@ function addon.RegisterSettings(config)
     local sample = CreateFrame("Frame", nil, panel)
     sample:SetSize(184, 84)
     sample:SetPoint("TOPLEFT", panel, "TOPLEFT", 24, -398)
-    local ShowCommand = config.createPreviewIcon(sample, config.seals[1], -45)
-    local ShowRighteousness = config.createPreviewIcon(sample, config.seals[2], 45)
+    local ShowCommand, ShowRighteousness
     local preview = "righteousness"
     local function RefreshPreview()
+        local active = config.isActive()
+        sample:SetShown(active)
+        if not active then return end
+        if not ShowCommand then
+            ShowCommand = config.createPreviewIcon(sample, config.seals[1], -45)
+            ShowRighteousness = config.createPreviewIcon(sample, config.seals[2], 45)
+        end
         local values = config.values
         local switchToRighteousness = preview == "righteousness"
         local switchToCommand = preview == "command"
@@ -113,14 +125,16 @@ function addon.RegisterSettings(config)
         ShowRighteousness(values.highlightStyle, switchToRighteousness, switchToCommand and values.righteousnessStacks or nil)
     end
     local function PreviewButton(label, y, mode)
-        Button(panel, label, 229, y, 126, function()
+        return Button(panel, label, 229, y, 126, function()
             preview = mode
             RefreshPreview()
         end)
     end
-    PreviewButton("預覽補命令", -379, "opener")
-    PreviewButton("預覽切正義", -412, "righteousness")
-    PreviewButton("預覽切回命令", -445, "command")
+    local previewButtons = {
+        PreviewButton("預覽補命令", -379, "opener"),
+        PreviewButton("預覽切正義", -412, "righteousness"),
+        PreviewButton("預覽切回命令", -445, "command"),
+    }
 
     local move = Button(panel, "移動 HUD", 24, -489, 112, config.move)
     local reset = Button(panel, "還原預設位置", 146, -489, 120, config.resetPosition)
@@ -137,11 +151,14 @@ function addon.RegisterSettings(config)
     end)
 
     local function Refresh(resetDraft)
+        local active = config.isActive()
+        status:SetText(config.getStatus() or "")
         stacks:Update()
         style:Update()
         RefreshCommand(resetDraft)
         RefreshRighteousness(resetDraft)
         RefreshPreview()
+        for _, button in ipairs(previewButtons) do button:SetEnabled(active) end
         local canMove = config.canMove()
         move:SetEnabled(canMove)
         reset:SetEnabled(canMove)

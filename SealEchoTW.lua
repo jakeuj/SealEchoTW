@@ -1,6 +1,7 @@
 local addonName, addon = ...
 local _, class = UnitClass("player")
-if class ~= "PALADIN" then return end
+addon.isPaladin = class == "PALADIN"
+if not addon.isPaladin then return end
 
 local command = {
     key = "command", name = "命令聖印", echo = 1311703,
@@ -34,7 +35,6 @@ local bars = {
     "MultiBarRightButton", "MultiBarLeftButton", "MultiBar5Button",
     "MultiBar6Button", "MultiBar7Button",
 }
-local talentID = 1310735
 local iconSize = 44
 local maxEchoStacks = 3
 local commandPromptHeight, commandPromptGap = 18, 6
@@ -54,26 +54,16 @@ for _, style in ipairs(highlightStyles) do
 end
 local defaultHighlight = "cyan"
 local settings, activeSeal, activeUntil, preview, moving
-local talented, nativeReady, nativeFailed, bindingsQueued
+local talented, nativeReady, nativeFailed, bindingsQueued = false
+local runtimeGeneration, confirmedConfig = 0, nil
+local talentCheckPending = false
+local talentStatus = "正在確認解印之怒天賦。"
 local carriedCommandEchoUntil, waitingForRighteousnessHit
 local settingsCategory, RefreshSettings, finishMoveButton
-local UpdateMinimapVisibility
+local UpdateMinimapVisibility, config
 local inCombat = false
-local commandCues = {}
-
-local hud = CreateFrame("Frame", nil, UIParent)
-hud:SetSize(180, 78)
-hud:SetFrameStrata("MEDIUM")
-hud:SetMovable(true)
-hud:SetClampedToScreen(true)
-hud:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
-hud:RegisterForDrag("LeftButton")
-hud:Hide()
-
-local moveBackground = hud:CreateTexture(nil, "BACKGROUND")
-moveBackground:SetAllPoints()
-moveBackground:SetColorTexture(0.06, 0.08, 0.10, 0.88)
-moveBackground:Hide()
+local commandCues, auraDisplays = {}, {}
+local hud, moveBackground, commandPrompt
 
 local function PositionHighlight(region, parent, style)
     region:ClearAllPoints()
@@ -145,10 +135,6 @@ local function CreateIcon(seal, x)
     seal.cue = cue
 end
 
-CreateIcon(command, -45)
-CreateIcon(righteousness, 45)
-local commandPrompt = CreateCommandPrompt(command.iconFrame)
-
 local function ApplyHighlight(glow, iconFrame, style)
     PositionHighlight(glow, iconFrame, style)
     glow:SetTexture(style.texture)
@@ -158,8 +144,10 @@ end
 local function SetHighlightStyle(id)
     local style = stylesByID[id]
     settings.highlightStyle = id
-    for _, seal in ipairs(seals) do
-        ApplyHighlight(seal.directGlow, seal.iconFrame, style)
+    if hud then
+        for _, seal in ipairs(seals) do
+            ApplyHighlight(seal.directGlow, seal.iconFrame, style)
+        end
     end
     for _, candidate in ipairs(highlightStyles) do
         for _, frame in ipairs(candidate.cueFrames) do
@@ -174,7 +162,7 @@ local function Safe(value)
 end
 
 local function RefreshBindings()
-    bindingsQueued = nil
+    if not talented then return end
     local found = {}
     for _, prefix in ipairs(bars) do
         for index = 1, 12 do
@@ -205,18 +193,29 @@ local function SetBindingLabel(key, label)
     label = (label or ""):gsub("[|%c]", ""):match("^%s*(.-)%s*$")
     if label == "auto" or label == "" then label = nil end
     settings[key] = label
-    RefreshBindings()
+    if talented then
+        RefreshBindings()
+    elseif RefreshSettings then
+        RefreshSettings()
+    end
 end
 
 local function QueueBindings()
     -- 等快捷列先套用新頁面的動作，再讀按鈕的 action 欄位。
-    if bindingsQueued then return end
+    if not talented or bindingsQueued then return end
+    local generation = runtimeGeneration
     bindingsQueued = true
-    C_Timer.After(0, RefreshBindings)
+    C_Timer.After(0, function()
+        if generation ~= runtimeGeneration then return end
+        bindingsQueued = nil
+        RefreshBindings()
+    end)
 end
 
 local function Render()
-    hud:SetShown(not not (moving or preview or (talented and nativeReady and inCombat)))
+    if not hud then return end
+    hud:SetShown(not not (talented and (moving or preview or inCombat)))
+    if not talented then return end
     local carriedFullEcho = carriedCommandEchoUntil and carriedCommandEchoUntil > GetTime()
     local canSwitchToRighteousness = activeSeal == command or (not activeSeal and carriedFullEcho)
     local followRighteousnessStacks = activeSeal == righteousness
@@ -234,8 +233,9 @@ local function SetActiveSeal(seal, expiration)
     if activeSeal == seal and activeUntil == expiration then return end
     activeSeal, activeUntil = seal, expiration
     if expiration then
+        local generation = runtimeGeneration
         C_Timer.After(math.max(0, expiration - GetTime()), function()
-            if activeSeal == seal and activeUntil == expiration then
+            if generation == runtimeGeneration and activeSeal == seal and activeUntil == expiration then
                 SetActiveSeal(nil, nil)
                 Render()
             end
@@ -261,7 +261,7 @@ local function ReadActiveSeal()
 end
 
 local function RefreshAuras()
-    if inCombat or InCombatLockdown() then return end
+    if not talented or inCombat or InCombatLockdown() then return end
 
     -- 用離戰時讀到的三層回音銜接下一場，戰鬥中的亮燈仍由原生增益元件處理。
     local ok, echo = pcall(C_UnitAuras.GetPlayerAuraBySpellID, command.echo)
@@ -274,8 +274,9 @@ local function RefreshAuras()
         if carriedCommandEchoUntil ~= expiration then
             carriedCommandEchoUntil = expiration
             if expiration then
+                local generation = runtimeGeneration
                 C_Timer.After(expiration - GetTime(), function()
-                    if carriedCommandEchoUntil == expiration then
+                    if generation == runtimeGeneration and carriedCommandEchoUntil == expiration then
                         carriedCommandEchoUntil = nil
                         Render()
                     end
@@ -304,7 +305,7 @@ local function CreateAuraDisplay(parent, includeSpellIDs, initialize)
         end,
     })
     display:SetAuraSlotEnabled("Aura", true)
-    display:SetEnabled(true)
+    auraDisplays[#auraDisplays + 1] = display
 end
 
 local function CreateAuraCue(parent, echoID, minimumStacks)
@@ -405,9 +406,8 @@ local function CreateDurationDisplays()
     end
 end
 
-local function RefreshTalent()
-    talented = IsPlayerSpell(talentID) or (IsSpellKnown and IsSpellKnown(talentID))
-    if talented and not nativeReady and not nativeFailed and not inCombat and not InCombatLockdown() then
+local function InitializeNativeDisplays()
+    if not nativeReady and not nativeFailed then
         local ok, failure = pcall(function()
             CreateAuraCue(righteousness.cue, command.echo, maxEchoStacks)
             -- 離戰時先建好各門檻，戰鬥中改設定只切換一般容器的透明度。
@@ -433,8 +433,7 @@ local function RefreshTalent()
             end
         end
     end
-    if talented then RefreshAuras() end
-    Render()
+    return nativeReady
 end
 
 local function RestorePosition()
@@ -453,6 +452,7 @@ local function SavePosition()
 end
 
 local function FinishMoving()
+    if not hud then return end
     if moving then SavePosition() end
     moving = nil
     moveBackground:Hide()
@@ -467,7 +467,7 @@ local function StartMoving()
 end
 
 local function CanMoveHUD()
-    return not inCombat and not InCombatLockdown()
+    return talented and not inCombat and not InCombatLockdown()
 end
 
 local function OpenSettings()
@@ -510,15 +510,44 @@ local function ResetPosition()
     Render()
 end
 
-hud:SetScript("OnDragStart", function(self)
-    if moving then self:StartMoving() end
-end)
-hud:SetScript("OnDragStop", SavePosition)
-hud:EnableMouse(false)
+local function CreateHUD()
+    if hud then return end
+    hud = CreateFrame("Frame", nil, UIParent)
+    hud:SetSize(180, 78)
+    hud:SetFrameStrata("MEDIUM")
+    hud:SetMovable(true)
+    hud:SetClampedToScreen(true)
+    hud:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
+    hud:RegisterForDrag("LeftButton")
+    hud:Hide()
+
+    moveBackground = hud:CreateTexture(nil, "BACKGROUND")
+    moveBackground:SetAllPoints()
+    moveBackground:SetColorTexture(0.06, 0.08, 0.10, 0.88)
+    moveBackground:Hide()
+
+    CreateIcon(command, -45)
+    CreateIcon(righteousness, 45)
+    commandPrompt = CreateCommandPrompt(command.iconFrame)
+    SetHighlightStyle(settings.highlightStyle)
+    RestorePosition()
+
+    hud:SetScript("OnDragStart", function(self)
+        if moving then self:StartMoving() end
+    end)
+    hud:SetScript("OnDragStop", function()
+        if moving then SavePosition() end
+    end)
+    hud:EnableMouse(false)
+end
 
 SLASH_SEALECHOTW1 = "/sealecho"
 SlashCmdList.SEALECHOTW = function(message)
     local operation, rest = message:match("^%s*(%S*)%s*(.-)%s*$")
+    if not talented and (operation == "preview" or operation == "move") then
+        print("聖印回音提示：" .. talentStatus)
+        return
+    end
     if operation == "preview" then
         if preview == nil then
             preview = righteousness
@@ -570,21 +599,79 @@ SlashCmdList.SEALECHOTW = function(message)
 end
 
 local events = CreateFrame("Frame")
+local combatEvents = {
+    "PLAYER_REGEN_DISABLED", "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED",
+    "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
+}
+local combatUnitEvents = { "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" }
+local talentEvents = {
+    PLAYER_ENTERING_WORLD = true,
+    PLAYER_REGEN_ENABLED = true,
+    SPELLS_CHANGED = true,
+    CHARACTER_POINTS_CHANGED = true,
+    PLAYER_TALENT_UPDATE = true,
+    ACTIVE_TALENT_GROUP_CHANGED = true,
+    ACTIVE_COMBAT_CONFIG_CHANGED = true,
+    TRAIT_CONFIG_UPDATED = true,
+    TRAIT_CONFIG_LIST_UPDATED = true,
+}
 events:RegisterEvent("PLAYER_LOGIN")
-events:RegisterEvent("PLAYER_ENTERING_WORLD")
-events:RegisterEvent("PLAYER_REGEN_DISABLED")
-events:RegisterEvent("PLAYER_REGEN_ENABLED")
-events:RegisterEvent("SPELLS_CHANGED")
-events:RegisterEvent("CHARACTER_POINTS_CHANGED")
-events:RegisterEvent("UPDATE_BINDINGS")
-events:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
-events:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
-events:RegisterEvent("UPDATE_BONUS_ACTIONBAR")
-for _, event in ipairs({ "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED", "TRAIT_CONFIG_UPDATED" }) do
+for event in pairs(talentEvents) do
     pcall(events.RegisterEvent, events, event)
 end
-events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
-events:RegisterUnitEvent("UNIT_AURA", "player")
+
+local function SetRuntimeActive(enabled)
+    if enabled == talented then return end
+    talented = enabled
+    runtimeGeneration = runtimeGeneration + 1
+    if enabled then
+        for _, event in ipairs(combatEvents) do events:RegisterEvent(event) end
+        for _, event in ipairs(combatUnitEvents) do events:RegisterUnitEvent(event, "player") end
+    else
+        for _, event in ipairs(combatEvents) do events:UnregisterEvent(event) end
+        for _, event in ipairs(combatUnitEvents) do events:UnregisterEvent(event) end
+        FinishMoving()
+        activeSeal, activeUntil, preview, bindingsQueued = nil, nil, nil, nil
+        carriedCommandEchoUntil, waitingForRighteousnessHit = nil, false
+        for _, seal in ipairs(seals) do seal.bindingLabel = nil end
+    end
+    for _, display in ipairs(auraDisplays) do display:SetEnabled(enabled) end
+    if enabled and not UpdateMinimapVisibility then UpdateMinimapVisibility = addon.RegisterMinimap(config) end
+    if UpdateMinimapVisibility then UpdateMinimapVisibility() end
+end
+
+local function RefreshTalent()
+    if inCombat or InCombatLockdown() then
+        talentCheckPending = true
+        return
+    end
+
+    local learned, configID = addon.ReadTalent()
+    talentCheckPending = learned == nil
+    -- 同一配置暫時有未套用的變更時，沿用上一次確認的結果。
+    if learned == nil and configID and configID == confirmedConfig then return end
+    confirmedConfig = learned ~= nil and configID or nil
+    if learned == true then
+        CreateHUD()
+        local ready = InitializeNativeDisplays()
+        talentStatus = not ready and "解印之怒已學習，請重載介面以重新初始化提示。" or nil
+        SetRuntimeActive(ready)
+    else
+        talentStatus = learned == false and "點出「解印之怒」後啟用 HUD 和小地圖圖示。" or "正在確認解印之怒天賦。"
+        SetRuntimeActive(false)
+    end
+end
+
+local function RefreshCharacter(checkTalent)
+    if checkTalent then RefreshTalent() end
+    if talented then
+        RefreshAuras()
+        QueueBindings()
+    end
+    Render()
+    if RefreshSettings then RefreshSettings() end
+end
+
 events:SetScript("OnEvent", function(_, event, _, _, spellID)
     if event == "PLAYER_LOGIN" then
         inCombat = not not InCombatLockdown()
@@ -593,10 +680,7 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         if type(settings.minimap) ~= "table" then settings.minimap = {} end
         if not IsValidThreshold(settings.righteousnessStacks) then settings.righteousnessStacks = 1 end
         SetHighlightStyle(stylesByID[settings.highlightStyle] and settings.highlightStyle or defaultHighlight)
-        RestorePosition()
-        RefreshTalent()
-        QueueBindings()
-        local config = {
+        config = {
             values = settings,
             seals = seals,
             styles = highlightStyles,
@@ -610,24 +694,21 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             resetPosition = ResetPosition,
             openSettings = OpenSettings,
             setMinimapShown = SetMinimapShown,
-            minimapIcon = C_Spell.GetSpellTexture(command.ranks[1]) or command.fallbackIcon,
+            isActive = function() return talented end,
+            getStatus = function() return talentStatus end,
+            getMinimapIcon = function() return C_Spell.GetSpellTexture(command.ranks[1]) or command.fallbackIcon end,
         }
         settingsCategory, RefreshSettings = addon.RegisterSettings(config)
-        UpdateMinimapVisibility = addon.RegisterMinimap(config)
+        RefreshCharacter(true)
     elseif not settings then
         return
-    elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED"
-        or event == "SPELLS_CHANGED" or event == "CHARACTER_POINTS_CHANGED"
-        or event == "PLAYER_TALENT_UPDATE" or event == "ACTIVE_TALENT_GROUP_CHANGED"
-        or event == "TRAIT_CONFIG_UPDATED" then
+    elseif talentEvents[event] then
         if event == "PLAYER_ENTERING_WORLD" then
             inCombat = not not InCombatLockdown()
         elseif event == "PLAYER_REGEN_ENABLED" then
             inCombat = false
         end
-        RefreshTalent()
-        QueueBindings()
-        if RefreshSettings then RefreshSettings() end
+        RefreshCharacter(event ~= "PLAYER_REGEN_ENABLED" or talentCheckPending)
     elseif event == "PLAYER_REGEN_DISABLED" then
         -- 進戰事件先於戰鬥鎖定，畫面顯示需以事件為準。
         inCombat = true

@@ -5,6 +5,9 @@ local now, timers = 100, {}
 local settingsPanel, openedCategory
 local quickMenu
 local cursorX, cursorY = 0, 0
+local playerClass, talentConfig, staged = "PALADIN", nil, false
+local ranks, treeReads = { [1] = 0, [2] = 0 }, 0
+local actionReads, auraReads = 0, 0
 
 local Widget = {}
 local function WidgetInstance(parent)
@@ -33,6 +36,7 @@ function Widget:HookScript(event, callback)
     end
 end
 function Widget:RegisterEvent(event) self.events[event] = true end
+function Widget:UnregisterEvent(event) self.events[event] = nil end
 function Widget:SetFrameLevel(level) self.level = level end
 function Widget:GetFrameLevel() return self.level or 0 end
 function Widget:SetTexture(path) self.texture = path end
@@ -148,14 +152,31 @@ function CreateFrame(kind, _, parent)
     return frame
 end
 
-function UnitClass() return "聖騎士", "PALADIN" end
+function UnitClass() return "職業", playerClass end
 function GetTime() return now end
 function InCombatLockdown() return locked end
-function IsPlayerSpell() return true end
-function GetActionInfo(slot) return "spell", slot == 1 and 20375 or 21084 end
+function IsPlayerSpell(id) return id == 1310735 end
+function GetActionInfo(slot)
+    actionReads = actionReads + 1
+    return "spell", slot == 1 and 20375 or 21084
+end
 function GetBindingKey(action) return action == "ACTIONBUTTON1" and "2" or "4" end
 function GetBindingText(key) return key end
 function GetCursorPosition() return cursorX, cursorY end
+C_ClassTalents = { GetActiveConfigID = function() return talentConfig end }
+C_Traits = {
+    ConfigHasStagedChanges = function() return staged end,
+    GetConfigInfo = function() return { treeIDs = { 1 } } end,
+    GetTreeNodes = function()
+        treeReads = treeReads + 1
+        return { 11 }
+    end,
+    GetNodeInfo = function(configID)
+        return { entryIDs = { 21 }, activeEntry = { entryID = 21 }, currentRank = ranks[configID] }
+    end,
+    GetEntryInfo = function() return { definitionID = 31 } end,
+    GetDefinitionInfo = function() return { spellID = 1310735 } end,
+}
 
 UIParent = WidgetInstance()
 Minimap = WidgetInstance(UIParent)
@@ -198,6 +219,7 @@ C_Timer = {
 }
 C_UnitAuras = {
     GetPlayerAuraBySpellID = function(id)
+        auraReads = auraReads + 1
         assert(not locked, "戰鬥鎖定時不得掃描聖印增益")
         if id == activeSpell and activeExpiration > now then return { expirationTime = activeExpiration } end
         if echoStacks[id] then return { applications = echoStacks[id], expirationTime = 115 } end
@@ -323,10 +345,33 @@ end
 
 local source = arg[1] or "SealEchoTW.lua"
 local folder = source:match("^(.*[/\\])") or ""
-local addon = {}
-assert(loadfile(folder .. "Settings.lua"))("SealEchoTW", addon)
-assert(loadfile(folder .. "Minimap.lua"))("SealEchoTW", addon)
-assert(loadfile(source))("SealEchoTW", addon)
+local function LoadAddon(class)
+    playerClass = class
+    local addon = {}
+    for line in io.lines(folder .. "SealEchoTW.toc") do
+        local file = line:match("^%s*([%w_]+%.lua)%s*$")
+        if file then
+            assert(loadfile(file == "SealEchoTW.lua" and source or folder .. file))("SealEchoTW", addon)
+        end
+    end
+    return addon
+end
+
+local function IsListening(event)
+    for _, frame in ipairs(frames) do
+        if frame.events[event] then return true end
+    end
+    return false
+end
+
+local nonPaladin = LoadAddon("WARRIOR")
+assert(#frames == 0 and not SlashCmdList.SEALECHOTW and not nonPaladin.RegisterSettings and not nonPaladin.ReadTalent,
+    "其他職業應在建立監聽、介面與指令之前退出")
+local addon = LoadAddon("PALADIN")
+local traits = C_Traits
+C_Traits = nil
+assert(addon.ReadTalent() == true, "舊客戶端缺少天賦樹 API 時應能沿用已學法術檢查")
+C_Traits = traits
 SealEchoTWSettings = { command = "Q", righteousness = "ALT+Q", x = 120, y = -200 }
 local savedMinimap = arg[2] == "saved-minimap"
 if savedMinimap then SealEchoTWSettings.minimap = { angle = 180, hidden = true } end
@@ -334,6 +379,31 @@ ActionButton1 = { action = 1, bindingAction = "ACTIONBUTTON1" }
 ActionButton2 = { action = 2, bindingAction = "ACTIONBUTTON2" }
 Fire("PLAYER_LOGIN")
 AdvanceTime(now)
+assert(not IsListening("UNIT_AURA") and #FindControls("AuraContainer") == 0 and #FindControls("Button", nil, Minimap) == 0,
+    "天賦尚未讀取時應只登記設定與天賦監聽")
+SlashCmdList.SEALECHOTW("settings")
+assert(settingsPanel:IsVisible() and not FindControls("Button", "預覽補命令", settingsPanel)[1].enabled)
+assert(#FindControls("Frame", nil, FindControls("Frame", nil, settingsPanel)[1]) == 0, "停用時不必建範例圖示")
+talentConfig = 1
+Fire("SPELLS_CHANGED")
+SlashCmdList.SEALECHOTW("key command TEMP")
+SlashCmdList.SEALECHOTW("key command Q")
+SlashCmdList.SEALECHOTW("preview")
+Fire("ACTIONBAR_SLOT_CHANGED")
+Fire("UNIT_AURA", "player")
+AdvanceTime(now)
+assert(actionReads == 0 and auraReads == 0, "未點天賦時可以改設定，無需掃描快捷列或增益")
+assert(not IsListening("UNIT_SPELLCAST_SUCCEEDED") and #FindControls("AuraContainer") == 0)
+
+ranks[1], staged = 1, true
+Fire("TRAIT_CONFIG_UPDATED")
+assert(not IsListening("UNIT_AURA"), "未套用的天賦不能啟用 HUD")
+staged, locked = false, true
+Fire("TRAIT_CONFIG_UPDATED")
+assert(not IsListening("UNIT_AURA"), "傳來已套用的天賦變更時，戰鬥鎖定期間應暫緩啟用")
+LeaveCombat()
+AdvanceTime(now)
+assert(IsListening("UNIT_AURA") and IsListening("ACTIONBAR_SLOT_CHANGED"), "離戰確認學會天賦後應啟用監聽")
 assert(SealEchoTWSettings.righteousnessStacks == 1, "舊版設定應沿用 1 層回切")
 local minimapButton = assert(FindControls("Button", nil, Minimap)[1])
 local minimapToggle = assert(FindControls("CheckButton", nil, settingsPanel)[1])
@@ -355,7 +425,7 @@ assert(stackMenu.selection == "1 層" and styleMenu.selection == "亮青外框",
 assert(styleMenu.options["桃紅外框"] and styleMenu.options["亮白提示條"] and styleMenu.options["金色光暈"])
 local commandInput, righteousnessInput = unpack(FindControls("EditBox", nil, settingsPanel))
 assert(commandInput:GetText() == "Q" and righteousnessInput:GetText() == "ALT+Q", "應載入舊的鍵位文字")
-local hud = frames[1]
+local hud = CueIcon(1311704).parent.parent
 assert(hud.x == 120 and hud.y == -200, "應載入舊的 HUD 位置")
 local sample = FindControls("Frame", nil, settingsPanel)[1]
 local sampleCommand, sampleRighteousness = unpack(FindControls("Frame", nil, sample))
@@ -395,9 +465,9 @@ echoStacks[1311703], echoStacks[1311704] = nil, 1
 assert(ActiveNativeHighlight(1311704) and not IsShown(openerPrompt), "正義回音達標時只應高亮命令圖示")
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == "1", "回切後應顯示正義第一層")
 LeaveCombat()
-assert(not frames[1].shown, "脫戰時應隱藏提示")
+assert(not hud.shown, "脫戰時應隱藏提示")
 EnterCombat()
-assert(frames[1].shown, "下一場開打後，應立即重新顯示兩個聖印圖示")
+assert(hud.shown, "下一場開打後，應立即重新顯示兩個聖印圖示")
 assert(IsCueLit(1311704), "尚未到期的正義回音應立即顯示回切提示")
 assert(DisplayedDuration(21084) == "30秒", "下一場應顯示尚在生效的正義聖印")
 
@@ -554,4 +624,38 @@ minimapToggle:SetChecked(true)
 minimapToggle:OnClick()
 assert(minimapButton.shown and not SealEchoTWSettings.minimap.hidden and minimapButton.offsetY < 0)
 
-print("PASS: 小地圖入口、快速選單、拖曳與顯示偏好，以及原有戰鬥提示與設定頁")
+LeaveCombat()
+minimapToggle:SetChecked(true)
+minimapToggle:OnClick()
+local frameCount = #frames
+local displays = FindControls("AuraContainer")
+assert(#displays > 0 and displays[1].enabled)
+assert(minimapButton.shown)
+SlashCmdList.SEALECHOTW("preview")
+assert(hud.shown)
+Fire("ACTIONBAR_SLOT_CHANGED")
+talentConfig = 2
+Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
+assert(not hud.shown and not minimapButton.shown and not IsListening("UPDATE_BINDINGS"), "切到未點天賦的配置應暫停 HUD、小地圖及監聽")
+for _, display in ipairs(displays) do assert(display.enabled == false, "停用時應關閉原生增益監控") end
+local readsBefore = actionReads
+AdvanceTime(now)
+assert(actionReads == readsBefore, "停用後已排程的快捷列掃描應略過")
+
+talentConfig = 1
+Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
+assert(minimapButton.shown and #frames == frameCount, "再次啟用時應重用原有元件")
+for _, display in ipairs(displays) do assert(display.enabled, "重新啟用後應恢復原生增益監控") end
+assert(treeReads == 2, "切換天賦配置時應沿用已找到的節點")
+
+ranks[1], staged = 0, true
+Fire("TRAIT_CONFIG_UPDATED")
+assert(minimapButton.shown, "同一配置未套用的移除預覽應沿用已確認的狀態")
+staged = false
+Fire("TRAIT_CONFIG_UPDATED")
+assert(not minimapButton.shown and not IsListening("UNIT_AURA"), "洗掉解印之怒應在同一配置立即停用")
+ranks[1] = 1
+Fire("TRAIT_CONFIG_UPDATED")
+assert(minimapButton.shown and #frames == frameCount, "洗點後重新學會應重用元件與偏好")
+
+print("PASS: 職業與天賦啟停、設定頁、小地圖、拖曳和原有戰鬥提示")

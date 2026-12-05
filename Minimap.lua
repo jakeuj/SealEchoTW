@@ -1,4 +1,5 @@
 local _, addon = ...
+if not addon.isPaladin then return end
 local defaultAngle = 45
 
 local function OpenQuickSettings(owner, config)
@@ -48,7 +49,7 @@ function addon.RegisterMinimap(config)
     local icon = button:CreateTexture(nil, "ARTWORK")
     icon:SetSize(20, 20)
     icon:SetPoint("TOPLEFT", 7, -5)
-    icon:SetTexture(config.minimapIcon)
+    icon:SetTexture(config.getMinimapIcon())
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
     local border = button:CreateTexture(nil, "OVERLAY")
@@ -141,10 +142,12 @@ function addon.RegisterMinimap(config)
         StopDragging()
         HideTooltip(self)
     end)
-    map:HookScript("OnSizeChanged", PlaceButton)
+    map:HookScript("OnSizeChanged", function()
+        if config.isActive() then PlaceButton() end
+    end)
 
     local function UpdateVisibility()
-        button:SetShown(not position.hidden)
+        button:SetShown(config.isActive() and not position.hidden)
     end
     PlaceButton()
     UpdateVisibility()
