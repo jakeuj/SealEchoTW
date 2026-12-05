@@ -1,3 +1,4 @@
+local addonName = ... or "SealEchoTW"
 local _, class = UnitClass("player")
 if class ~= "PALADIN" then return end
 
@@ -35,12 +36,28 @@ local bars = {
 }
 local talentID = 1310735
 local iconSize = 44
-local glowSize = 80
-local glowTexture = "Interface\\Buttons\\UI-ActionButton-Border"
+local maxEchoStacks = 3
+local outlineTexture = "Interface\\AddOns\\" .. addonName .. "\\Media\\HighlightFrame"
+local highlightStyles = {
+    { id = "cyan", label = "亮青外框", texture = outlineTexture, width = 56, height = 56, color = { 0.28, 1, 1 } },
+    { id = "pink", label = "桃紅外框", texture = outlineTexture, width = 56, height = 56, color = { 1, 0.37, 0.72 } },
+    { id = "white", label = "亮白提示條", texture = "Interface\\Buttons\\WHITE8X8", width = iconSize, height = 5,
+        offset = 29, color = { 1, 1, 1 } },
+    { id = "gold", label = "金色光暈", texture = "Interface\\Buttons\\UI-ActionButton-Border", width = 80, height = 80,
+        blend = "ADD", color = { 1, 0.83, 0.38 } },
+}
+local stylesByID = {}
+for _, style in ipairs(highlightStyles) do
+    stylesByID[style.id] = style
+    style.cueFrames = {}
+end
+local defaultHighlight = "cyan"
 local settings, activeSeal, activeUntil, preview, moving
 local talented, nativeReady, nativeFailed, bindingsQueued
 local carriedCommandEchoUntil, waitingForRighteousnessHit
+local settingsCategory
 local inCombat = false
+local commandCues = {}
 
 local hud = CreateFrame("Frame", nil, UIParent)
 hud:SetSize(180, 78)
@@ -55,10 +72,15 @@ moveBackground:SetAllPoints()
 moveBackground:SetColorTexture(0.06, 0.08, 0.10, 0.88)
 moveBackground:Hide()
 
-local function SetGlowTexture(texture)
-    texture:SetTexture(glowTexture)
-    texture:SetBlendMode("ADD")
-    texture:SetVertexColor(1, 0.83, 0.38)
+local function PositionHighlight(region, parent, style)
+    region:ClearAllPoints()
+    region:SetPoint("CENTER", parent, "CENTER", 0, style.offset or 0)
+    region:SetSize(style.width, style.height)
+end
+
+local function ColorHighlight(texture, style)
+    texture:SetBlendMode(style.blend or "BLEND")
+    texture:SetVertexColor(unpack(style.color))
 end
 
 local function CreateIcon(seal, x)
@@ -88,9 +110,6 @@ local function CreateIcon(seal, x)
     binding:SetWordWrap(false)
 
     local directGlow = iconFrame:CreateTexture(nil, "OVERLAY")
-    directGlow:SetPoint("CENTER")
-    directGlow:SetSize(glowSize, glowSize)
-    SetGlowTexture(directGlow)
     directGlow:Hide()
 
     local cue = CreateFrame("Frame", nil, iconFrame)
@@ -98,12 +117,45 @@ local function CreateIcon(seal, x)
     cue:SetAlpha(0)
 
     seal.binding = binding
+    seal.iconFrame = iconFrame
     seal.directGlow = directGlow
     seal.cue = cue
 end
 
 CreateIcon(command, -45)
 CreateIcon(righteousness, 45)
+
+local function SetHighlightStyle(id)
+    local style = stylesByID[id]
+    settings.highlightStyle = id
+    for _, seal in ipairs(seals) do
+        local glow = seal.directGlow
+        PositionHighlight(glow, seal.iconFrame, style)
+        glow:SetTexture(style.texture)
+        ColorHighlight(glow, style)
+    end
+    for _, candidate in ipairs(highlightStyles) do
+        for _, frame in ipairs(candidate.cueFrames) do
+            frame:SetAlpha(candidate == style and 1 or 0)
+        end
+    end
+end
+
+local function RegisterHighlightSettings()
+    if not (Settings and Settings.RegisterProxySetting and Settings.CreateDropdown) then return end
+    settingsCategory = Settings.RegisterVerticalLayoutCategory("台服聖印回音提示")
+    local function Options()
+        local options = Settings.CreateControlTextContainer()
+        for _, style in ipairs(highlightStyles) do
+            options:Add(style.id, style.label)
+        end
+        return options:GetData()
+    end
+    local setting = Settings.RegisterProxySetting(settingsCategory, "SealEchoTW_HighlightStyle", Settings.VarType.String,
+        "切印高亮樣式", defaultHighlight, function() return settings.highlightStyle end, SetHighlightStyle)
+    Settings.CreateDropdown(settingsCategory, setting, Options, "選擇切印提示要用的外框、提示條或光暈。可用 /sealecho preview 預覽。")
+    Settings.RegisterAddOnCategory(settingsCategory)
+end
 
 local function Safe(value)
     return not issecretvalue or not issecretvalue(value)
@@ -146,10 +198,11 @@ local function Render()
     hud:SetShown(not not (moving or preview or (talented and nativeReady and inCombat)))
     local carriedFullEcho = carriedCommandEchoUntil and carriedCommandEchoUntil > GetTime()
     local canSwitchToRighteousness = activeSeal == command or (not activeSeal and carriedFullEcho)
-    local waitingForHit = activeSeal == righteousness and (waitingForRighteousnessHit or carriedFullEcho)
-    local startWithCommand = inCombat and not canSwitchToRighteousness and not waitingForHit
+    local followRighteousnessStacks = activeSeal == righteousness
+        and (settings.righteousnessStacks > 1 or waitingForRighteousnessHit or carriedFullEcho)
+    local startWithCommand = inCombat and not canSwitchToRighteousness and not followRighteousnessStacks
 
-    command.cue:SetAlpha(not preview and waitingForHit and 1 or 0)
+    command.cue:SetAlpha(not preview and followRighteousnessStacks and 1 or 0)
     righteousness.cue:SetAlpha(not preview and canSwitchToRighteousness and 1 or 0)
     command.directGlow:SetShown(preview == command or (not preview and startWithCommand))
     righteousness.directGlow:SetShown(preview == righteousness)
@@ -193,7 +246,7 @@ local function RefreshAuras()
     if ok and Safe(echo) then
         local expiration
         if echo and Safe(echo.applications) and Safe(echo.expirationTime)
-            and echo.applications == 3 and echo.expirationTime and echo.expirationTime > GetTime() then
+            and echo.applications == maxEchoStacks and echo.expirationTime and echo.expirationTime > GetTime() then
             expiration = echo.expirationTime
         end
         if carriedCommandEchoUntil ~= expiration then
@@ -213,7 +266,7 @@ local function RefreshAuras()
     ReadActiveSeal()
 end
 
-local function CreateAuraCue(parent, echoID, minimumStacks)
+local function CreateAuraDisplay(parent, echoID, initialize)
     -- 由客戶端篩選玩家增益並繪製提示。插件不讀取戰鬥中的回音層數。
     local display = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
     display:SetPoint("TOPLEFT")
@@ -225,30 +278,80 @@ local function CreateAuraCue(parent, echoID, minimumStacks)
         initializeFrame = function(button)
             button:SetSize(iconSize, iconSize)
             button:SetPoint("CENTER", parent, "CENTER")
-            local glow = CreateFrame("StatusBar", nil, button)
-            glow:SetSize(glowSize, glowSize)
-            glow:SetPoint("CENTER")
-            glow:SetStatusBarTexture(glowTexture)
-            SetGlowTexture(glow:GetStatusBarTexture())
-            button:SetApplicationBar(glow, {
-                minApplications = minimumStacks - 1, maxApplications = minimumStacks,
-            })
+            initialize(button)
         end,
     })
     display:SetAuraSlotEnabled("Echo", true)
     display:SetEnabled(true)
 end
 
+local function CreateAuraCue(parent, echoID, minimumStacks)
+    -- 樣式先交給原生增益元件，之後只切換外層自己的框架。
+    for _, style in ipairs(highlightStyles) do
+        local layer = CreateFrame("Frame", nil, parent)
+        layer:SetAllPoints()
+        layer:SetAlpha(style.id == settings.highlightStyle and 1 or 0)
+        table.insert(style.cueFrames, layer)
+        CreateAuraDisplay(layer, echoID, function(button)
+            local glow = CreateFrame("StatusBar", nil, button)
+            PositionHighlight(glow, button, style)
+            glow:SetStatusBarTexture(style.texture)
+            ColorHighlight(glow:GetStatusBarTexture(), style)
+            button:SetApplicationBar(glow, {
+                minApplications = minimumStacks - 1, maxApplications = minimumStacks,
+            })
+        end)
+    end
+end
+
+local function SetRighteousnessStacks(stacks)
+    settings.righteousnessStacks = stacks
+    for threshold, cue in ipairs(commandCues) do
+        cue:SetAlpha(threshold == stacks and 1 or 0)
+    end
+end
+
+local function IsValidThreshold(stacks)
+    return stacks == 1 or stacks == 2 or stacks == maxEchoStacks
+end
+
+local function CreateStackDisplays()
+    local formatter = C_StringUtil.CreateNumericRuleFormatter()
+    formatter:SetBreakpoints({ { threshold = 0, format = "%d", step = 1 } })
+    for _, seal in ipairs(seals) do
+        local layer = CreateFrame("Frame", nil, seal.iconFrame)
+        layer:SetAllPoints()
+        layer:SetFrameLevel(seal.iconFrame:GetFrameLevel() + 8)
+        CreateAuraDisplay(layer, seal.echo, function(button)
+            local count = button:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
+            count:SetPoint("TOPRIGHT", button, "TOPRIGHT", -2, -2)
+            button:SetApplicationCount(count, { formatter = formatter })
+        end)
+    end
+end
+
 local function RefreshTalent()
     talented = IsPlayerSpell(talentID) or (IsSpellKnown and IsSpellKnown(talentID))
     if talented and not nativeReady and not nativeFailed and not inCombat and not InCombatLockdown() then
         local ok, failure = pcall(function()
-            CreateAuraCue(righteousness.cue, command.echo, 3)
-            CreateAuraCue(command.cue, righteousness.echo, 1)
+            CreateAuraCue(righteousness.cue, command.echo, maxEchoStacks)
+            -- 離戰時先建好各門檻，戰鬥中改設定只切換一般容器的透明度。
+            for threshold = 1, maxEchoStacks do
+                local cue = CreateFrame("Frame", nil, command.cue)
+                cue:SetAllPoints()
+                commandCues[threshold] = cue
+                CreateAuraCue(cue, righteousness.echo, threshold)
+            end
+            SetRighteousnessStacks(settings.righteousnessStacks)
         end)
         nativeReady, nativeFailed = ok, not ok
         if nativeFailed then
             print("聖印回音提示：原生增益顯示初始化失敗。", failure)
+        else
+            local countsReady, countError = pcall(CreateStackDisplays)
+            if not countsReady then
+                print("聖印回音提示：回音層數顯示初始化失敗。", countError)
+            end
         end
     end
     if talented then RefreshAuras() end
@@ -303,6 +406,26 @@ SlashCmdList.SEALECHOTW = function(message)
         if not moving then SavePosition() end
         hud:EnableMouse(moving)
         moveBackground:SetShown(moving)
+    elseif operation == "style" then
+        if rest == "" and settingsCategory then
+            Settings.OpenToCategory(settingsCategory:GetID())
+        elseif stylesByID[rest] then
+            SetHighlightStyle(rest)
+            print("聖印回音提示：已選擇" .. stylesByID[rest].label .. "。")
+        else
+            print("聖印回音提示：/sealecho style 可用 cyan（亮青）、pink（桃紅）、white（亮白）、gold（金色）。")
+        end
+        return
+    elseif operation == "stacks" then
+        local stacks = tonumber(rest)
+        if rest ~= "" then
+            if not IsValidThreshold(stacks) then
+                print("聖印回音提示：用 /sealecho stacks 1、2 或 3 設定回切門檻。")
+                return
+            end
+            SetRighteousnessStacks(stacks)
+        end
+        print(("聖印回音提示：正義回音達 %d 層時亮命令聖印。"):format(settings.righteousnessStacks))
     elseif operation == "key" then
         local sealKey, label = rest:match("^(%S+)%s+(.+)$")
         if sealKey ~= "command" and sealKey ~= "righteousness" then
@@ -316,7 +439,7 @@ SlashCmdList.SEALECHOTW = function(message)
         end
         RefreshBindings()
     else
-        print("聖印回音提示：/sealecho preview 預覽、/sealecho move 移動、/sealecho key 設定鍵位文字。")
+        print("聖印回音提示：/sealecho preview 預覽、/sealecho move 移動、/sealecho style 切換高亮、/sealecho stacks 設定回切層數、/sealecho key 設定鍵位文字。")
         return
     end
     Render()
@@ -343,9 +466,12 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         inCombat = not not InCombatLockdown()
         SealEchoTWSettings = SealEchoTWSettings or {}
         settings = SealEchoTWSettings
+        if not IsValidThreshold(settings.righteousnessStacks) then settings.righteousnessStacks = 1 end
+        SetHighlightStyle(stylesByID[settings.highlightStyle] and settings.highlightStyle or defaultHighlight)
         RestorePosition()
         RefreshTalent()
         QueueBindings()
+        RegisterHighlightSettings()
     elseif not settings then
         return
     elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED"

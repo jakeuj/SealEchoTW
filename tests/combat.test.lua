@@ -1,7 +1,8 @@
-local frames, nativeCues = {}, {}
+local frames, nativeCues, nativeCounts = {}, {}, {}
 local locked, activeSpell = false, nil
 local echoStacks = {}
 local now, timers = 100, {}
+local highlightSetting, highlightOptions, openedCategory
 
 local Widget = {}
 local function WidgetInstance(parent)
@@ -13,6 +14,11 @@ function Widget:SetShown(shown) self.shown = shown end
 function Widget:SetAlpha(alpha) self.alpha = alpha end
 function Widget:SetScript(event, callback) self[event] = callback end
 function Widget:RegisterEvent(event) self.events[event] = true end
+function Widget:SetFrameLevel(level) self.level = level end
+function Widget:GetFrameLevel() return self.level or 0 end
+function Widget:SetTexture(path) self.texture = path end
+function Widget:SetBlendMode(mode) self.blend = mode end
+function Widget:SetVertexColor(...) self.color = { ... } end
 Widget.RegisterUnitEvent = Widget.RegisterEvent
 
 function Widget:CreateTexture()
@@ -22,22 +28,37 @@ function Widget:CreateTexture()
     return texture
 end
 Widget.CreateFontString = Widget.CreateTexture
-Widget.GetStatusBarTexture = Widget.CreateTexture
+
+function Widget:SetStatusBarTexture(path)
+    self.barTexture = self:CreateTexture()
+    self.barTexture:SetTexture(path)
+end
+
+function Widget:GetStatusBarTexture() return self.barTexture end
 
 function Widget:AddAuraSlot(_, _, options)
     local spell = next(options.candidateFilters.includeSpellIDs)
     local button = WidgetInstance(self)
     options.initializeFrame(button)
-    nativeCues[spell] = button
+    if button.stackRange then
+        nativeCues[spell] = nativeCues[spell] or {}
+        table.insert(nativeCues[spell], button)
+    elseif button.formatter then
+        nativeCounts[spell] = button
+    end
 end
 
-function Widget:SetApplicationBar(_, options) self.stackRange = options end
+function Widget:SetApplicationBar(bar, options)
+    self.stackRange = options
+    self.highlight = bar:GetStatusBarTexture()
+end
+function Widget:SetApplicationCount(_, options) self.formatter = options.formatter end
 
 for _, method in ipairs({
     "SetSize", "SetFrameStrata", "SetMovable", "SetClampedToScreen", "RegisterForDrag",
-    "SetAllPoints", "SetPoint", "SetColorTexture", "SetTexture", "SetTexCoord", "SetBlendMode",
-    "SetVertexColor", "SetWidth", "SetWordWrap", "SetText", "EnableMouse", "ClearAllPoints",
-    "SetEnabled", "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled", "SetStatusBarTexture",
+    "SetAllPoints", "SetPoint", "SetColorTexture", "SetTexCoord",
+    "SetWidth", "SetWordWrap", "SetText", "EnableMouse", "ClearAllPoints",
+    "SetEnabled", "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
 }) do
     Widget[method] = function() end
 end
@@ -55,6 +76,17 @@ function IsPlayerSpell() return true end
 
 UIParent = WidgetInstance()
 C_Spell = { GetSpellTexture = function(id) return id end }
+C_StringUtil = {
+    CreateNumericRuleFormatter = function()
+        return {
+            SetBreakpoints = function(self, rules) self.rule = rules[1] end,
+            FormatNumber = function(self, count)
+                assert(count >= self.rule.threshold and self.rule.step == 1)
+                return self.rule.format:format(count)
+            end,
+        }
+    end,
+}
 C_Timer = {
     After = function(delay, callback)
         -- 本測試只推進回音／聖印到期，鍵位掃描與戰鬥顯示無關。
@@ -70,6 +102,26 @@ C_UnitAuras = {
 }
 CustomAuraContainerAuraProcessingPolicy = { None = 0 }
 SlashCmdList = {}
+Settings = {
+    VarType = { String = "string" },
+    RegisterVerticalLayoutCategory = function()
+        return { GetID = function() return 7 end }
+    end,
+    RegisterProxySetting = function(_, _, _, _, default, getter, setter)
+        highlightSetting = { default = default, get = getter, set = setter }
+        return highlightSetting
+    end,
+    CreateControlTextContainer = function()
+        local options = {}
+        return {
+            Add = function(_, value, label) options[value] = label end,
+            GetData = function() return options end,
+        }
+    end,
+    CreateDropdown = function(_, _, options) highlightOptions = options() end,
+    RegisterAddOnCategory = function() end,
+    OpenToCategory = function(id) openedCategory = id end,
+}
 
 local function Fire(event, ...)
     for _, frame in ipairs(frames) do
@@ -104,28 +156,66 @@ local function AdvanceTime(targetTime)
     end
 end
 
+local function IsShown(widget)
+    while widget do
+        if not widget.shown or widget.alpha == 0 then return false end
+        widget = widget.parent
+    end
+    return true
+end
+
+local function ActiveNativeHighlight(spell)
+    local cues = assert(nativeCues[spell])
+    local highlight
+    for _, cue in ipairs(cues) do
+        if IsShown(cue) and (echoStacks[spell] or 0) >= cue.stackRange.maxApplications then
+            assert(not highlight, "同一提示只應顯示選定的樣式與門檻")
+            highlight = cue.highlight
+        end
+    end
+    return highlight
+end
+
+local function DirectHighlight(spell)
+    local icon = nativeCues[spell][1]
+    while not icon.textures or not icon.textures[3] do icon = icon.parent end
+    return icon.textures[3]
+end
+
 local function IsCueLit(spell)
-    local cue = assert(nativeCues[spell])
-    local glowParent = cue.parent.parent
-    local directGlow = glowParent.parent.textures[3]
-    local nativeGlow = glowParent.alpha == 1 and (echoStacks[spell] or 0) >= cue.stackRange.maxApplications
-    return frames[1].shown and (directGlow.shown or nativeGlow)
+    return ActiveNativeHighlight(spell) ~= nil or IsShown(DirectHighlight(spell))
+end
+
+local function DisplayedStacks(spell)
+    local button = assert(nativeCounts[spell])
+    if IsShown(button) and echoStacks[spell] then return button.formatter:FormatNumber(echoStacks[spell]) end
 end
 
 assert(loadfile(arg[1] or "SealEchoTW.lua"))()
 Fire("PLAYER_LOGIN")
+assert(SealEchoTWSettings.righteousnessStacks == 1, "舊版設定應沿用 1 層回切")
+assert(highlightSetting.default == "cyan" and highlightSetting.get() == "cyan", "舊版設定應預設亮青外框")
+assert(highlightOptions.cyan and highlightOptions.pink and highlightOptions.white and highlightOptions.gold)
+SlashCmdList.SEALECHOTW("style")
+assert(openedCategory == 7, "不帶參數應開啟插件設定")
 EnterCombat()
 assert(IsCueLit(1311704), "開戰未掛聖印時應亮命令")
+local openerGlow = DirectHighlight(1311704)
+assert(openerGlow.texture:match("Media\\HighlightFrame$") and openerGlow.color[1] < openerGlow.color[2])
+assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == nil, "沒有回音的圖示應留白")
 CastSeal(20375)
 assert(not IsCueLit(1311704), "掛上命令後應關閉開場提示")
 echoStacks[1311703] = 2
 assert(not IsCueLit(1311703), "命令回音 2 層時應維持熄燈")
+assert(DisplayedStacks(1311703) == "2", "圖示應顯示未達門檻的命令層數")
 echoStacks[1311703] = 3
 assert(IsCueLit(1311703), "命令回音滿 3 層應提示切正義")
 CastSeal(21084)
 assert(not IsCueLit(1311704), "剛切正義時應等第一刀命中")
+assert(DisplayedStacks(1311703) == "3", "換印後仍應看得到待消耗的命令回音")
 echoStacks[1311703], echoStacks[1311704] = nil, 1
 assert(IsCueLit(1311704), "正義回音應顯示回切命令的提示")
+assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == "1", "回切後應顯示正義第一層")
 LeaveCombat()
 assert(not frames[1].shown, "脫戰時應隱藏提示")
 EnterCombat()
@@ -160,4 +250,48 @@ echoStacks[1311703] = nil
 AdvanceTime(116)
 assert(IsCueLit(1311704) and not IsCueLit(1311703), "上一場的回音到期後應恢復開場補命令的提示")
 
-print("PASS: 開戰補印、3 層換印、命中回切及跨戰鬥提示")
+local setStacks = SlashCmdList.SEALECHOTW
+setStacks("stacks 3")
+assert(SealEchoTWSettings.righteousnessStacks == 3, "應儲存每個角色選的回切層數")
+assert(IsCueLit(1311704), "沒有聖印時，省魔模式也應提醒先上命令")
+CastSeal(20375)
+echoStacks[1311703] = 3
+assert(IsCueLit(1311703), "調高正義門檻後，命令仍然滿 3 層才換正義")
+CastSeal(21084)
+echoStacks[1311703], echoStacks[1311704] = nil, 1
+assert(not IsCueLit(1311704) and DisplayedStacks(1311704) == "1", "正義第一層可見，還沒到省魔門檻")
+echoStacks[1311704] = 2
+assert(not IsCueLit(1311704))
+LeaveCombat()
+EnterCombat()
+assert(not IsCueLit(1311704) and DisplayedStacks(1311704) == "2", "換怪後仍應依省魔門檻繼續疊正義")
+echoStacks[1311704] = 3
+assert(IsCueLit(1311704), "正義滿 3 層才提示回切")
+echoStacks[1311704] = 2
+setStacks("stacks 2")
+assert(IsCueLit(1311704), "戰鬥中下調門檻應立即套用")
+echoStacks[1311704] = 1
+assert(not IsCueLit(1311704), "門檻為 2 時第一層不應亮命令")
+setStacks("stacks 4")
+assert(SealEchoTWSettings.righteousnessStacks == 2 and not IsCueLit(1311704), "無效設定應保留原值")
+setStacks("stacks 1")
+assert(IsCueLit(1311704), "調回預設門檻應立即顯示回切")
+
+setStacks("stacks 2")
+echoStacks[1311704] = 2
+highlightSetting.set("pink")
+local pink = assert(ActiveNativeHighlight(1311704), "戰鬥中應立即套用選項的高亮樣式")
+assert(pink.texture == openerGlow.texture and pink.color[1] > pink.color[2])
+assert(openerGlow.color[2] == pink.color[2], "開場提示應套用同一樣式")
+setStacks("style white")
+local white = assert(ActiveNativeHighlight(1311704))
+assert(white.texture:match("WHITE8X8$") and SealEchoTWSettings.highlightStyle == "white")
+setStacks("style unknown")
+assert(highlightSetting.get() == "white", "未知樣式應保留原設定")
+CastSeal(20375)
+echoStacks[1311703], echoStacks[1311704] = 3, nil
+assert(ActiveNativeHighlight(1311703).texture:match("WHITE8X8$"), "兩個聖印應套用同一樣式")
+setStacks("style gold")
+assert(ActiveNativeHighlight(1311703).blend == "ADD", "仍應可選原本的金色光暈")
+
+print("PASS: 高亮樣式、即時層數顯示、開戰補印、1–3 層回切門檻及跨戰鬥提示")
