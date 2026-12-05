@@ -39,6 +39,7 @@ local glowSize = 80
 local glowTexture = "Interface\\Buttons\\UI-ActionButton-Border"
 local settings, activeSeal, activeUntil, preview, moving
 local talented, nativeReady, nativeFailed, bindingsQueued
+local carriedCommandEchoUntil, waitingForRighteousnessHit
 local inCombat = false
 
 local hud = CreateFrame("Frame", nil, UIParent)
@@ -86,18 +87,18 @@ local function CreateIcon(seal, x)
     binding:SetWidth(84)
     binding:SetWordWrap(false)
 
-    local previewGlow = iconFrame:CreateTexture(nil, "OVERLAY")
-    previewGlow:SetPoint("CENTER")
-    previewGlow:SetSize(glowSize, glowSize)
-    SetGlowTexture(previewGlow)
-    previewGlow:Hide()
+    local directGlow = iconFrame:CreateTexture(nil, "OVERLAY")
+    directGlow:SetPoint("CENTER")
+    directGlow:SetSize(glowSize, glowSize)
+    SetGlowTexture(directGlow)
+    directGlow:Hide()
 
     local cue = CreateFrame("Frame", nil, iconFrame)
     cue:SetAllPoints()
     cue:SetAlpha(0)
 
     seal.binding = binding
-    seal.previewGlow = previewGlow
+    seal.directGlow = directGlow
     seal.cue = cue
 end
 
@@ -143,10 +144,15 @@ end
 
 local function Render()
     hud:SetShown(not not (moving or preview or (talented and nativeReady and inCombat)))
-    command.cue:SetAlpha(not preview and activeSeal == righteousness and 1 or 0)
-    righteousness.cue:SetAlpha(not preview and activeSeal == command and 1 or 0)
-    command.previewGlow:SetShown(preview == command)
-    righteousness.previewGlow:SetShown(preview == righteousness)
+    local carriedFullEcho = carriedCommandEchoUntil and carriedCommandEchoUntil > GetTime()
+    local canSwitchToRighteousness = activeSeal == command or (not activeSeal and carriedFullEcho)
+    local waitingForHit = activeSeal == righteousness and (waitingForRighteousnessHit or carriedFullEcho)
+    local startWithCommand = inCombat and not canSwitchToRighteousness and not waitingForHit
+
+    command.cue:SetAlpha(not preview and waitingForHit and 1 or 0)
+    righteousness.cue:SetAlpha(not preview and canSwitchToRighteousness and 1 or 0)
+    command.directGlow:SetShown(preview == command or (not preview and startWithCommand))
+    righteousness.directGlow:SetShown(preview == righteousness)
 end
 
 local function SetActiveSeal(seal, expiration)
@@ -156,14 +162,13 @@ local function SetActiveSeal(seal, expiration)
         C_Timer.After(math.max(0, expiration - GetTime()), function()
             if activeSeal == seal and activeUntil == expiration then
                 SetActiveSeal(nil, nil)
+                Render()
             end
         end)
     end
-    Render()
 end
 
 local function ReadActiveSeal()
-    if inCombat or InCombatLockdown() then return end
     for _, seal in ipairs(seals) do
         for _, spellID in ipairs(seal.ranks) do
             local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, spellID)
@@ -178,6 +183,34 @@ local function ReadActiveSeal()
         end
     end
     SetActiveSeal(nil, nil)
+end
+
+local function RefreshAuras()
+    if inCombat or InCombatLockdown() then return end
+
+    -- 用離戰時讀到的三層回音銜接下一場，戰鬥中的亮燈仍由原生增益元件處理。
+    local ok, echo = pcall(C_UnitAuras.GetPlayerAuraBySpellID, command.echo)
+    if ok and Safe(echo) then
+        local expiration
+        if echo and Safe(echo.applications) and Safe(echo.expirationTime)
+            and echo.applications == 3 and echo.expirationTime and echo.expirationTime > GetTime() then
+            expiration = echo.expirationTime
+        end
+        if carriedCommandEchoUntil ~= expiration then
+            carriedCommandEchoUntil = expiration
+            if expiration then
+                C_Timer.After(expiration - GetTime(), function()
+                    if carriedCommandEchoUntil == expiration then
+                        carriedCommandEchoUntil = nil
+                        Render()
+                    end
+                end)
+            end
+        end
+    end
+
+    waitingForRighteousnessHit = false
+    ReadActiveSeal()
 end
 
 local function CreateAuraCue(parent, echoID, minimumStacks)
@@ -218,7 +251,7 @@ local function RefreshTalent()
             print("聖印回音提示：原生增益顯示初始化失敗。", failure)
         end
     end
-    if talented then ReadActiveSeal() end
+    if talented then RefreshAuras() end
     Render()
 end
 
@@ -334,14 +367,18 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         if not talented or not Safe(spellID) then return end
         local seal = sealBySpell[spellID]
-        if seal then
-            -- 聖印在本分支持續 30 秒。離戰時改以實際增益的到期時間為準。
-            SetActiveSeal(seal, GetTime() + 30)
-        elseif seal == false then
-            SetActiveSeal(nil, nil)
-        end
+        if seal == nil then return end
+        waitingForRighteousnessHit = seal == righteousness
+            and (activeSeal == command or (activeSeal == righteousness and waitingForRighteousnessHit))
+        if inCombat and seal ~= righteousness then carriedCommandEchoUntil = nil end
+        -- 聖印在本分支持續 30 秒。離戰時改以實際增益的到期時間為準。
+        SetActiveSeal(seal or nil, seal and GetTime() + 30 or nil)
+        Render()
     elseif event == "UNIT_AURA" then
-        if talented then ReadActiveSeal() end
+        if talented and not inCombat then
+            RefreshAuras()
+            Render()
+        end
     else
         QueueBindings()
     end
