@@ -37,6 +37,7 @@ local bars = {
 local talentID = 1310735
 local iconSize = 44
 local maxEchoStacks = 3
+local commandPromptHeight, commandPromptGap = 18, 6
 local outlineTexture = "Interface\\AddOns\\" .. addonName .. "\\Media\\HighlightFrame"
 local highlightStyles = {
     { id = "cyan", label = "亮青外框", texture = outlineTexture, width = 56, height = 56, color = { 0.28, 1, 1 } },
@@ -64,6 +65,7 @@ hud:SetSize(180, 78)
 hud:SetFrameStrata("MEDIUM")
 hud:SetMovable(true)
 hud:SetClampedToScreen(true)
+hud:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
 hud:RegisterForDrag("LeftButton")
 hud:Hide()
 
@@ -86,7 +88,7 @@ end
 local function CreateSealIcon(parent, seal, x)
     local tile = CreateFrame("Frame", nil, parent)
     tile:SetSize(84, 78)
-    tile:SetPoint("TOP", hud, "TOP", x, 0)
+    tile:SetPoint("TOP", parent, "TOP", x, 0)
 
     local iconFrame = CreateFrame("Frame", nil, tile)
     iconFrame:SetSize(iconSize, iconSize)
@@ -115,6 +117,21 @@ local function CreateSealIcon(parent, seal, x)
     return iconFrame, binding, directGlow
 end
 
+local function CreateCommandPrompt(iconFrame)
+    local prompt = CreateFrame("Frame", nil, iconFrame)
+    prompt:SetSize(62, commandPromptHeight)
+    prompt:SetPoint("BOTTOM", iconFrame, "TOP", 0, commandPromptGap)
+
+    local background = prompt:CreateTexture(nil, "BACKGROUND")
+    background:SetAllPoints()
+    background:SetColorTexture(0.06, 0.08, 0.10, 0.94)
+    local text = prompt:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    text:SetPoint("CENTER")
+    text:SetText("補命令")
+    prompt:Hide()
+    return prompt
+end
+
 local function CreateIcon(seal, x)
     local iconFrame, binding, directGlow = CreateSealIcon(hud, seal, x)
     local cue = CreateFrame("Frame", nil, iconFrame)
@@ -129,6 +146,7 @@ end
 
 CreateIcon(command, -45)
 CreateIcon(righteousness, 45)
+local commandPrompt = CreateCommandPrompt(command.iconFrame)
 
 local function ApplyHighlight(glow, iconFrame, style)
     PositionHighlight(glow, iconFrame, style)
@@ -206,7 +224,8 @@ local function Render()
 
     command.cue:SetAlpha(not preview and followRighteousnessStacks and 1 or 0)
     righteousness.cue:SetAlpha(not preview and canSwitchToRighteousness and 1 or 0)
-    command.directGlow:SetShown(preview == command or (not preview and startWithCommand))
+    commandPrompt:SetShown(not preview and startWithCommand)
+    command.directGlow:SetShown(preview == command)
     righteousness.directGlow:SetShown(preview == righteousness)
 end
 
@@ -345,16 +364,18 @@ end
 
 local function CreatePreviewIcon(parent, seal, x)
     local iconFrame, binding, glow = CreateSealIcon(parent, seal, x)
+    local prompt = seal == command and CreateCommandPrompt(iconFrame)
     local overlay = CreateIconOverlay(iconFrame)
     local count = CreateStackLabel(overlay)
     CreateDurationLabel(overlay):SetText("18秒")
 
-    return function(styleID, suggested, stacks)
+    return function(styleID, suggested, stacks, showPrompt)
         binding:SetText(seal.bindingLabel or "未綁定")
         ApplyHighlight(glow, iconFrame, stylesByID[styleID])
         glow:SetShown(suggested)
-        count:SetText(tostring(stacks))
-        overlay:SetShown(not suggested)
+        if prompt then prompt:SetShown(not not showPrompt) end
+        count:SetText(stacks and tostring(stacks) or "")
+        overlay:SetShown(stacks ~= nil)
     end
 end
 

@@ -33,6 +33,9 @@ function Widget:GetText() return self.text or "" end
 function Widget:SetEnabled(enabled) self.enabled = enabled end
 function Widget:EnableMouse(enabled) self.mouseEnabled = enabled end
 function Widget:SetPoint(point, anchor, relativePoint, x, y)
+    self.anchor = anchor
+    self.point = point
+    self.relativePoint = relativePoint
     if point == "CENTER" and anchor == UIParent then
         self.x, self.y = x, y
     end
@@ -99,7 +102,7 @@ function Widget:SetApplicationCount(_, options) self.formatter = options.formatt
 function Widget:SetDurationText(_, options) self.durationFormatter = options.textFormatter end
 
 for _, method in ipairs({
-    "SetSize", "SetFrameStrata", "SetMovable", "SetClampedToScreen", "RegisterForDrag",
+    "SetSize", "SetFrameStrata", "SetMovable", "SetClampedToScreen", "SetClampRectInsets", "RegisterForDrag",
     "SetAllPoints", "SetColorTexture", "SetTexCoord", "SetAutoFocus", "ClearFocus",
     "SetWidth", "SetWordWrap", "SetJustifyH", "ClearAllPoints",
     "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
@@ -222,14 +225,26 @@ local function ActiveNativeHighlight(spell)
     return highlight
 end
 
-local function DirectHighlight(spell)
+local function CueIcon(spell)
     local icon = nativeCues[spell][1]
     while not icon.textures or not icon.textures[3] do icon = icon.parent end
-    return icon.textures[3]
+    return icon
+end
+
+local function CommandPrompt(icon)
+    for _, frame in ipairs(frames) do
+        if frame.parent == icon and frame.textures and frame.textures[2]
+            and frame.textures[2]:GetText() == "補命令" then
+            return frame
+        end
+    end
+    error("缺少補命令小牌")
 end
 
 local function IsCueLit(spell)
-    return ActiveNativeHighlight(spell) ~= nil or IsShown(DirectHighlight(spell))
+    local icon = CueIcon(spell)
+    return ActiveNativeHighlight(spell) ~= nil or IsShown(icon.textures[3])
+        or (spell == 1311704 and IsShown(CommandPrompt(icon)))
 end
 
 local function DisplayedStacks(spell)
@@ -277,15 +292,24 @@ local hud = frames[1]
 assert(hud.x == 120 and hud.y == -200, "應載入舊的 HUD 位置")
 local sample = FindControls("Frame", nil, settingsPanel)[1]
 local sampleCommand, sampleRighteousness = unpack(FindControls("Frame", nil, sample))
-local commandGlow = FindControls("Frame", nil, sampleCommand)[1].textures[3]
+assert(sampleCommand.anchor == sample and sampleRighteousness.anchor == sample, "範例圖示應定位在頁內預覽區")
+local commandPreviewIcon = FindControls("Frame", nil, sampleCommand)[1]
+local commandGlow = commandPreviewIcon.textures[3]
 local righteousnessGlow = FindControls("Frame", nil, sampleRighteousness)[1].textures[3]
-assert(IsShown(righteousnessGlow) and not IsShown(commandGlow), "預設範例應預覽切正義")
-FindControls("Button", "預覽切命令", settingsPanel)[1]:OnClick()
-assert(IsShown(commandGlow) and not IsShown(righteousnessGlow) and not hud.shown, "頁內預覽應切換樣式而且維持戰鬥 HUD 隱藏")
+local previewPrompt = CommandPrompt(commandPreviewIcon)
+assert(IsShown(righteousnessGlow) and not IsShown(commandGlow) and not IsShown(previewPrompt), "預設範例應預覽切正義")
+FindControls("Button", "預覽補命令", settingsPanel)[1]:OnClick()
+assert(IsShown(previewPrompt) and not IsShown(commandGlow) and not IsShown(righteousnessGlow), "補印預覽只應顯示小牌")
+FindControls("Button", "預覽切回命令", settingsPanel)[1]:OnClick()
+assert(IsShown(commandGlow) and not IsShown(righteousnessGlow) and not IsShown(previewPrompt) and not hud.shown,
+    "回切預覽應顯示高亮並維持戰鬥 HUD 隱藏")
 EnterCombat()
-assert(IsCueLit(1311704), "開戰未掛聖印時應亮命令")
-local openerGlow = DirectHighlight(1311704)
-assert(openerGlow.texture:match("Media\\HighlightFrame$") and openerGlow.color[1] < openerGlow.color[2])
+local liveCommandIcon = CueIcon(1311704)
+local openerPrompt = CommandPrompt(liveCommandIcon)
+assert(openerPrompt.anchor == liveCommandIcon and openerPrompt.point == "BOTTOM" and openerPrompt.relativePoint == "TOP",
+    "補印小牌應顯示在命令圖示上方")
+assert(IsShown(openerPrompt) and not IsShown(liveCommandIcon.textures[3]) and not ActiveNativeHighlight(1311704),
+    "開戰未掛聖印時應顯示補印小牌")
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == nil, "沒有回音的圖示應留白")
 assert(DisplayedDuration(20375) == nil and DisplayedDuration(21084) == nil, "沒有聖印時應隱藏倒數")
 CastSeal(20375)
@@ -301,7 +325,7 @@ assert(not IsCueLit(1311704), "剛切正義時應等第一刀命中")
 assert(DisplayedStacks(1311703) == "3", "換印後仍應看得到待消耗的命令回音")
 assert(DisplayedDuration(20375) == nil and DisplayedDuration(21084) == "30秒", "倒數應移到正義圖示")
 echoStacks[1311703], echoStacks[1311704] = nil, 1
-assert(IsCueLit(1311704), "正義回音應顯示回切命令的提示")
+assert(ActiveNativeHighlight(1311704) and not IsShown(openerPrompt), "正義回音達標時只應高亮命令圖示")
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == "1", "回切後應顯示正義第一層")
 LeaveCombat()
 assert(not frames[1].shown, "脫戰時應隱藏提示")
@@ -370,9 +394,9 @@ setStacks("stacks 2")
 echoStacks[1311704] = 2
 styleMenu.options["桃紅外框"].select()
 local pink = assert(ActiveNativeHighlight(1311704), "戰鬥中應立即套用選項的高亮樣式")
-assert(pink.texture == openerGlow.texture and pink.color[1] > pink.color[2])
+assert(pink.texture:match("Media\\HighlightFrame$") and pink.color[1] > pink.color[2])
 assert(commandGlow.color[1] > commandGlow.color[2], "頁內預覽應即時更新高亮")
-assert(openerGlow.color[2] == pink.color[2], "開場提示應套用同一樣式")
+assert(not IsShown(openerPrompt) and not IsShown(previewPrompt), "更改回切樣式時應維持兩種提示分開")
 setStacks("style white")
 local white = assert(ActiveNativeHighlight(1311704))
 assert(white.texture:match("WHITE8X8$") and SealEchoTWSettings.highlightStyle == "white")
@@ -431,4 +455,4 @@ move:OnClick()
 EnterCombat()
 assert(not hud.mouseEnabled and not finish.shown and not settingsPanel:IsVisible(), "進戰應退出拖曳")
 
-print("PASS: 聖印倒數、層數、切印、門檻、高亮與設定頁同步、鍵位文字及拖曳位置")
+print("PASS: 補命令小牌、回切高亮、三種頁內預覽、聖印倒數、層數、鍵位文字及拖曳位置")

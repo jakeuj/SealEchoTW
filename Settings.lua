@@ -100,23 +100,27 @@ function addon.RegisterSettings(config)
     Label(panel, "範例中的倒數和層數用於展示。", 24, -350, "GameFontHighlightSmall")
     local sample = CreateFrame("Frame", nil, panel)
     sample:SetSize(184, 84)
-    sample:SetPoint("TOPLEFT", panel, "TOPLEFT", 24, -386)
+    sample:SetPoint("TOPLEFT", panel, "TOPLEFT", 24, -398)
     local ShowCommand = config.createPreviewIcon(sample, config.seals[1], -45)
     local ShowRighteousness = config.createPreviewIcon(sample, config.seals[2], 45)
-    local suggestCommand = false
+    local preview = "righteousness"
     local function RefreshPreview()
         local values = config.values
-        ShowCommand(values.highlightStyle, suggestCommand, config.maxStacks)
-        ShowRighteousness(values.highlightStyle, not suggestCommand, values.righteousnessStacks)
+        local switchToRighteousness = preview == "righteousness"
+        local switchToCommand = preview == "command"
+        ShowCommand(values.highlightStyle, switchToCommand, switchToRighteousness and config.maxStacks or nil,
+            preview == "opener")
+        ShowRighteousness(values.highlightStyle, switchToRighteousness, switchToCommand and values.righteousnessStacks or nil)
     end
-    Button(panel, "預覽切正義", 229, -391, 120, function()
-        suggestCommand = false
-        RefreshPreview()
-    end)
-    Button(panel, "預覽切命令", 229, -424, 120, function()
-        suggestCommand = true
-        RefreshPreview()
-    end)
+    local function PreviewButton(label, y, mode)
+        Button(panel, label, 229, y, 126, function()
+            preview = mode
+            RefreshPreview()
+        end)
+    end
+    PreviewButton("預覽補命令", -379, "opener")
+    PreviewButton("預覽切正義", -412, "righteousness")
+    PreviewButton("預覽切回命令", -445, "command")
 
     local move = Button(panel, "移動 HUD", 24, -489, 112, config.move)
     local reset = Button(panel, "還原預設位置", 146, -489, 120, config.resetPosition)
