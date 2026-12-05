@@ -1,4 +1,4 @@
-local addonName = ... or "SealEchoTW"
+local addonName, addon = ...
 local _, class = UnitClass("player")
 if class ~= "PALADIN" then return end
 
@@ -55,7 +55,7 @@ local defaultHighlight = "cyan"
 local settings, activeSeal, activeUntil, preview, moving
 local talented, nativeReady, nativeFailed, bindingsQueued
 local carriedCommandEchoUntil, waitingForRighteousnessHit
-local settingsCategory
+local settingsCategory, RefreshSettings, finishMoveButton
 local inCombat = false
 local commandCues = {}
 
@@ -83,8 +83,8 @@ local function ColorHighlight(texture, style)
     texture:SetVertexColor(unpack(style.color))
 end
 
-local function CreateIcon(seal, x)
-    local tile = CreateFrame("Frame", nil, hud)
+local function CreateSealIcon(parent, seal, x)
+    local tile = CreateFrame("Frame", nil, parent)
     tile:SetSize(84, 78)
     tile:SetPoint("TOP", hud, "TOP", x, 0)
 
@@ -112,6 +112,11 @@ local function CreateIcon(seal, x)
     local directGlow = iconFrame:CreateTexture(nil, "OVERLAY")
     directGlow:Hide()
 
+    return iconFrame, binding, directGlow
+end
+
+local function CreateIcon(seal, x)
+    local iconFrame, binding, directGlow = CreateSealIcon(hud, seal, x)
     local cue = CreateFrame("Frame", nil, iconFrame)
     cue:SetAllPoints()
     cue:SetAlpha(0)
@@ -125,36 +130,24 @@ end
 CreateIcon(command, -45)
 CreateIcon(righteousness, 45)
 
+local function ApplyHighlight(glow, iconFrame, style)
+    PositionHighlight(glow, iconFrame, style)
+    glow:SetTexture(style.texture)
+    ColorHighlight(glow, style)
+end
+
 local function SetHighlightStyle(id)
     local style = stylesByID[id]
     settings.highlightStyle = id
     for _, seal in ipairs(seals) do
-        local glow = seal.directGlow
-        PositionHighlight(glow, seal.iconFrame, style)
-        glow:SetTexture(style.texture)
-        ColorHighlight(glow, style)
+        ApplyHighlight(seal.directGlow, seal.iconFrame, style)
     end
     for _, candidate in ipairs(highlightStyles) do
         for _, frame in ipairs(candidate.cueFrames) do
             frame:SetAlpha(candidate == style and 1 or 0)
         end
     end
-end
-
-local function RegisterHighlightSettings()
-    if not (Settings and Settings.RegisterProxySetting and Settings.CreateDropdown) then return end
-    settingsCategory = Settings.RegisterVerticalLayoutCategory("台服聖印回音提示")
-    local function Options()
-        local options = Settings.CreateControlTextContainer()
-        for _, style in ipairs(highlightStyles) do
-            options:Add(style.id, style.label)
-        end
-        return options:GetData()
-    end
-    local setting = Settings.RegisterProxySetting(settingsCategory, "SealEchoTW_HighlightStyle", Settings.VarType.String,
-        "切印高亮樣式", defaultHighlight, function() return settings.highlightStyle end, SetHighlightStyle)
-    Settings.CreateDropdown(settingsCategory, setting, Options, "選擇切印提示要用的外框、提示條或光暈。可用 /sealecho preview 預覽。")
-    Settings.RegisterAddOnCategory(settingsCategory)
+    if RefreshSettings then RefreshSettings() end
 end
 
 local function Safe(value)
@@ -183,8 +176,17 @@ local function RefreshBindings()
         end
     end
     for _, seal in ipairs(seals) do
-        seal.binding:SetText(settings[seal.key] or found[seal] or "未綁定")
+        seal.bindingLabel = settings[seal.key] or found[seal] or "未綁定"
+        seal.binding:SetText(seal.bindingLabel)
     end
+    if RefreshSettings then RefreshSettings() end
+end
+
+local function SetBindingLabel(key, label)
+    label = (label or ""):gsub("[|%c]", ""):match("^%s*(.-)%s*$")
+    if label == "auto" or label == "" then label = nil end
+    settings[key] = label
+    RefreshBindings()
 end
 
 local function QueueBindings()
@@ -309,23 +311,59 @@ local function SetRighteousnessStacks(stacks)
     for threshold, cue in ipairs(commandCues) do
         cue:SetAlpha(threshold == stacks and 1 or 0)
     end
+    Render()
+    if RefreshSettings then RefreshSettings() end
 end
 
 local function IsValidThreshold(stacks)
     return stacks == 1 or stacks == 2 or stacks == maxEchoStacks
 end
 
+local function CreateIconOverlay(iconFrame)
+    local layer = CreateFrame("Frame", nil, iconFrame)
+    layer:SetAllPoints()
+    layer:SetFrameLevel(iconFrame:GetFrameLevel() + 8)
+    return layer
+end
+
+local function CreateStackLabel(parent)
+    local count = parent:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
+    count:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -2, -2)
+    return count
+end
+
+local function CreateDurationLabel(parent)
+    local background = parent:CreateTexture(nil, "BACKGROUND")
+    background:SetSize(27, 14)
+    background:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 2, 2)
+    background:SetColorTexture(0, 0, 0, 0.8)
+
+    local duration = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    duration:SetPoint("CENTER", background, "CENTER")
+    return duration
+end
+
+local function CreatePreviewIcon(parent, seal, x)
+    local iconFrame, binding, glow = CreateSealIcon(parent, seal, x)
+    local overlay = CreateIconOverlay(iconFrame)
+    local count = CreateStackLabel(overlay)
+    CreateDurationLabel(overlay):SetText("18秒")
+
+    return function(styleID, suggested, stacks)
+        binding:SetText(seal.bindingLabel or "未綁定")
+        ApplyHighlight(glow, iconFrame, stylesByID[styleID])
+        glow:SetShown(suggested)
+        count:SetText(tostring(stacks))
+        overlay:SetShown(not suggested)
+    end
+end
+
 local function CreateStackDisplays()
     local formatter = C_StringUtil.CreateNumericRuleFormatter()
     formatter:SetBreakpoints({ { threshold = 0, format = "%d", step = 1 } })
     for _, seal in ipairs(seals) do
-        local layer = CreateFrame("Frame", nil, seal.iconFrame)
-        layer:SetAllPoints()
-        layer:SetFrameLevel(seal.iconFrame:GetFrameLevel() + 8)
-        CreateAuraDisplay(layer, { [seal.echo] = true }, function(button)
-            local count = button:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
-            count:SetPoint("TOPRIGHT", button, "TOPRIGHT", -2, -2)
-            button:SetApplicationCount(count, { formatter = formatter })
+        CreateAuraDisplay(CreateIconOverlay(seal.iconFrame), { [seal.echo] = true }, function(button)
+            button:SetApplicationCount(CreateStackLabel(button), { formatter = formatter })
         end)
     end
 end
@@ -339,18 +377,8 @@ local function CreateDurationDisplays()
         local includeSpellIDs = {}
         for _, spellID in ipairs(seal.ranks) do includeSpellIDs[spellID] = true end
 
-        local layer = CreateFrame("Frame", nil, seal.iconFrame)
-        layer:SetAllPoints()
-        layer:SetFrameLevel(seal.iconFrame:GetFrameLevel() + 8)
-        CreateAuraDisplay(layer, includeSpellIDs, function(button)
-            local background = button:CreateTexture(nil, "BACKGROUND")
-            background:SetSize(27, 14)
-            background:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 2, 2)
-            background:SetColorTexture(0, 0, 0, 0.8)
-
-            local duration = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            duration:SetPoint("CENTER", background, "CENTER")
-            button:SetDurationText(duration, { textFormatter = formatter })
+        CreateAuraDisplay(CreateIconOverlay(seal.iconFrame), includeSpellIDs, function(button)
+            button:SetDurationText(CreateDurationLabel(button), { textFormatter = formatter })
         end)
     end
 end
@@ -364,10 +392,10 @@ local function RefreshTalent()
             for threshold = 1, maxEchoStacks do
                 local cue = CreateFrame("Frame", nil, command.cue)
                 cue:SetAllPoints()
+                cue:SetAlpha(threshold == settings.righteousnessStacks and 1 or 0)
                 commandCues[threshold] = cue
                 CreateAuraCue(cue, righteousness.echo, threshold)
             end
-            SetRighteousnessStacks(settings.righteousnessStacks)
         end)
         nativeReady, nativeFailed = ok, not ok
         if nativeFailed then
@@ -402,11 +430,57 @@ local function SavePosition()
     end
 end
 
-local function StopEditing()
+local function FinishMoving()
     if moving then SavePosition() end
-    moving, preview = nil, nil
+    moving = nil
     moveBackground:Hide()
     hud:EnableMouse(false)
+    if finishMoveButton then finishMoveButton:Hide() end
+end
+
+local function StartMoving()
+    moving = true
+    moveBackground:Show()
+    hud:EnableMouse(true)
+end
+
+local function CanMoveHUD()
+    return not inCombat and not InCombatLockdown()
+end
+
+local function OpenSettings()
+    if not settingsCategory then return end
+    if moving then
+        FinishMoving()
+        Render()
+    end
+    Settings.OpenToCategory(settingsCategory:GetID())
+    return true
+end
+
+local function MoveFromSettings()
+    if not CanMoveHUD() then return end
+    if not finishMoveButton then
+        finishMoveButton = CreateFrame("Button", nil, UIParent, "UIPanelButtonTemplate")
+        finishMoveButton:SetPoint("TOP", UIParent, "TOP", 0, -90)
+        finishMoveButton:SetSize(172, 28)
+        finishMoveButton:SetFrameStrata("DIALOG")
+        finishMoveButton:SetText("完成並返回設定")
+        finishMoveButton:SetScript("OnClick", OpenSettings)
+    end
+    if SettingsPanel then HideUIPanel(SettingsPanel) end
+    preview = nil
+    StartMoving()
+    finishMoveButton:Show()
+    Render()
+end
+
+local function ResetPosition()
+    if not CanMoveHUD() then return end
+    FinishMoving()
+    settings.x, settings.y = nil, nil
+    RestorePosition()
+    Render()
 end
 
 hud:SetScript("OnDragStart", function(self)
@@ -427,18 +501,16 @@ SlashCmdList.SEALECHOTW = function(message)
             preview = nil
         end
     elseif operation == "move" then
-        if InCombatLockdown() then
+        if not CanMoveHUD() then
             print("聖印回音提示：離開戰鬥後就能調整位置。")
             return
         end
-        moving = not moving
-        if not moving then SavePosition() end
-        hud:EnableMouse(moving)
-        moveBackground:SetShown(moving)
+        if moving then FinishMoving() else StartMoving() end
+    elseif operation == "settings" or (operation == "style" and rest == "") then
+        if not OpenSettings() then print("聖印回音提示：目前無法開啟插件設定頁。") end
+        return
     elseif operation == "style" then
-        if rest == "" and settingsCategory then
-            Settings.OpenToCategory(settingsCategory:GetID())
-        elseif stylesByID[rest] then
+        if stylesByID[rest] then
             SetHighlightStyle(rest)
             print("聖印回音提示：已選擇" .. stylesByID[rest].label .. "。")
         else
@@ -455,20 +527,16 @@ SlashCmdList.SEALECHOTW = function(message)
             SetRighteousnessStacks(stacks)
         end
         print(("聖印回音提示：正義回音達 %d 層時亮命令聖印。"):format(settings.righteousnessStacks))
+        return
     elseif operation == "key" then
         local sealKey, label = rest:match("^(%S+)%s+(.+)$")
         if sealKey ~= "command" and sealKey ~= "righteousness" then
             print("聖印回音提示：用 /sealecho key command Q 或 /sealecho key righteousness ALT+Q 設定鍵位，auto 恢復自動偵測。")
             return
         end
-        if label == "auto" then
-            settings[sealKey] = nil
-        else
-            settings[sealKey] = label:gsub("|", "")
-        end
-        RefreshBindings()
+        SetBindingLabel(sealKey, label)
     else
-        print("聖印回音提示：/sealecho preview 預覽、/sealecho move 移動、/sealecho style 切換高亮、/sealecho stacks 設定回切層數、/sealecho key 設定鍵位文字。")
+        print("聖印回音提示：/sealecho settings 設定、/sealecho preview 預覽、/sealecho move 移動、/sealecho style 切換高亮、/sealecho stacks 設定回切層數、/sealecho key 設定鍵位文字。")
         return
     end
     Render()
@@ -500,7 +568,19 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         RestorePosition()
         RefreshTalent()
         QueueBindings()
-        RegisterHighlightSettings()
+        settingsCategory, RefreshSettings = addon.RegisterSettings({
+            values = settings,
+            seals = seals,
+            styles = highlightStyles,
+            maxStacks = maxEchoStacks,
+            setStyle = SetHighlightStyle,
+            setStacks = SetRighteousnessStacks,
+            setBinding = SetBindingLabel,
+            createPreviewIcon = CreatePreviewIcon,
+            canMove = CanMoveHUD,
+            move = MoveFromSettings,
+            resetPosition = ResetPosition,
+        })
     elseif not settings then
         return
     elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED"
@@ -514,11 +594,14 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         end
         RefreshTalent()
         QueueBindings()
+        if RefreshSettings then RefreshSettings() end
     elseif event == "PLAYER_REGEN_DISABLED" then
         -- 進戰事件先於戰鬥鎖定，畫面顯示需以事件為準。
         inCombat = true
-        StopEditing()
+        FinishMoving()
+        preview = nil
         Render()
+        if RefreshSettings then RefreshSettings() end
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         if not talented or not Safe(spellID) then return end
         local seal = sealBySpell[spellID]

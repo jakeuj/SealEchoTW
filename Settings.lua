@@ -1,0 +1,150 @@
+local _, addon = ...
+
+local function Label(parent, text, x, y, font)
+    local label = parent:CreateFontString(nil, "ARTWORK", font or "GameFontHighlight")
+    label:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    label:SetText(text)
+    return label
+end
+
+local function Button(parent, text, x, y, width, onClick)
+    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    button:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+    button:SetSize(width, 24)
+    button:SetText(text)
+    button:SetScript("OnClick", onClick)
+    return button
+end
+
+local function Dropdown(panel, label, y, options, getValue, setValue)
+    Label(panel, label, 24, y - 5)
+    local dropdown = CreateFrame("DropdownButton", nil, panel, "WowStyle1DropdownTemplate")
+    dropdown:SetPoint("TOPLEFT", panel, "TOPLEFT", 180, y)
+    dropdown:SetWidth(170)
+    dropdown:SetupMenu(function(_, menu)
+        for _, option in ipairs(options) do
+            menu:CreateRadio(option.label, function(value) return getValue() == value end, setValue, option.value)
+        end
+    end)
+    return dropdown
+end
+
+local function BindingRow(panel, config, seal, y)
+    Label(panel, seal.name, 24, y - 5)
+    local input = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    input:SetPoint("TOPLEFT", panel, "TOPLEFT", 180, y)
+    input:SetSize(158, 24)
+    input:SetAutoFocus(false)
+
+    local current = Label(panel, "", 180, y - 30, "GameFontHighlightSmall")
+    current:SetWidth(410)
+    current:SetJustifyH("LEFT")
+    current:SetWordWrap(false)
+
+    local savedLabel
+    local function Refresh(resetDraft)
+        local label = config.values[seal.key] or ""
+        if resetDraft or label ~= savedLabel then
+            savedLabel = label
+            input:SetText(label)
+        end
+        current:SetText("目前顯示 " .. (seal.bindingLabel or "未綁定"))
+    end
+
+    local function SetLabel(label)
+        config.setBinding(seal.key, label)
+        Refresh(true)
+        input:ClearFocus()
+    end
+    local function Apply()
+        SetLabel(input:GetText())
+    end
+    input:SetScript("OnEnterPressed", Apply)
+    input:SetScript("OnEscapePressed", function()
+        Refresh(true)
+        input:ClearFocus()
+    end)
+    Button(panel, "套用", 349, y, 64, Apply)
+    Button(panel, "恢復自動偵測", 420, y, 120, function() SetLabel(nil) end)
+
+    return input, Refresh
+end
+
+function addon.RegisterSettings(config)
+    if not (Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory
+        and Settings.OpenToCategory) then return end
+
+    local panel = CreateFrame("Frame")
+    panel:Hide()
+
+    local stackOptions, styleOptions = {}, {}
+    for stacks = 1, config.maxStacks do
+        stackOptions[stacks] = { value = stacks, label = ("%d 層"):format(stacks) }
+    end
+    for _, style in ipairs(config.styles) do
+        styleOptions[#styleOptions + 1] = { value = style.id, label = style.label }
+    end
+
+    Label(panel, "切印提示", 24, -22, "GameFontNormalLarge")
+    local stacks = Dropdown(panel, "回切命令的正義回音", -54, stackOptions,
+        function() return config.values.righteousnessStacks end, config.setStacks)
+    local style = Dropdown(panel, "切印高亮樣式", -88, styleOptions,
+        function() return config.values.highlightStyle end, config.setStyle)
+
+    Label(panel, "快捷鍵文字", 24, -142, "GameFontNormalLarge")
+    Label(panel, "留空會使用自動偵測。此設定只改 HUD 顯示的文字。", 24, -169, "GameFontHighlightSmall")
+    local commandInput, RefreshCommand = BindingRow(panel, config, config.seals[1], -199)
+    local righteousnessInput, RefreshRighteousness = BindingRow(panel, config, config.seals[2], -254)
+
+    Label(panel, "HUD 預覽與位置", 24, -324, "GameFontNormalLarge")
+    Label(panel, "範例中的倒數和層數用於展示。", 24, -350, "GameFontHighlightSmall")
+    local sample = CreateFrame("Frame", nil, panel)
+    sample:SetSize(184, 84)
+    sample:SetPoint("TOPLEFT", panel, "TOPLEFT", 24, -386)
+    local ShowCommand = config.createPreviewIcon(sample, config.seals[1], -45)
+    local ShowRighteousness = config.createPreviewIcon(sample, config.seals[2], 45)
+    local suggestCommand = false
+    local function RefreshPreview()
+        local values = config.values
+        ShowCommand(values.highlightStyle, suggestCommand, config.maxStacks)
+        ShowRighteousness(values.highlightStyle, not suggestCommand, values.righteousnessStacks)
+    end
+    Button(panel, "預覽切正義", 229, -391, 120, function()
+        suggestCommand = false
+        RefreshPreview()
+    end)
+    Button(panel, "預覽切命令", 229, -424, 120, function()
+        suggestCommand = true
+        RefreshPreview()
+    end)
+
+    local move = Button(panel, "移動 HUD", 24, -489, 112, config.move)
+    local reset = Button(panel, "還原預設位置", 146, -489, 120, config.resetPosition)
+    Label(panel, "離開戰鬥後可以調整 HUD 位置。", 24, -523, "GameFontHighlightSmall")
+
+    local function Refresh(resetDraft)
+        stacks:Update()
+        style:Update()
+        RefreshCommand(resetDraft)
+        RefreshRighteousness(resetDraft)
+        RefreshPreview()
+        local canMove = config.canMove()
+        move:SetEnabled(canMove)
+        reset:SetEnabled(canMove)
+    end
+    local function OnShow()
+        Refresh(true)
+    end
+    panel:SetScript("OnShow", OnShow)
+    panel.OnRefresh = OnShow
+    panel:SetScript("OnHide", function()
+        commandInput:ClearFocus()
+        righteousnessInput:ClearFocus()
+    end)
+
+    local category = Settings.RegisterCanvasLayoutCategory(panel, "台服聖印回音提示")
+    Settings.RegisterAddOnCategory(category)
+    return category, function()
+        if panel:IsVisible() then Refresh(false) end
+    end
+end

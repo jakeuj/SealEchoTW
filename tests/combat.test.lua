@@ -2,15 +2,24 @@ local frames, nativeCues, nativeCounts, nativeDurations = {}, {}, {}, {}
 local locked, activeSpell, activeExpiration = false, nil, nil
 local echoStacks = {}
 local now, timers = 100, {}
-local highlightSetting, highlightOptions, openedCategory
+local settingsPanel, openedCategory
 
 local Widget = {}
 local function WidgetInstance(parent)
     return setmetatable({ parent = parent, alpha = 1, shown = true, events = {} }, { __index = Widget })
 end
 
-function Widget:Hide() self.shown = false end
-function Widget:SetShown(shown) self.shown = shown end
+function Widget:SetShown(shown)
+    if self.shown == shown then return end
+    self.shown = shown
+    local callback = shown and self.OnShow or not shown and self.OnHide
+    if callback then callback(self) end
+end
+function Widget:Hide() self:SetShown(false) end
+function Widget:Show() self:SetShown(true) end
+function Widget:IsVisible()
+    return self.shown and (not self.parent or self.parent:IsVisible())
+end
 function Widget:SetAlpha(alpha) self.alpha = alpha end
 function Widget:SetScript(event, callback) self[event] = callback end
 function Widget:RegisterEvent(event) self.events[event] = true end
@@ -19,7 +28,37 @@ function Widget:GetFrameLevel() return self.level or 0 end
 function Widget:SetTexture(path) self.texture = path end
 function Widget:SetBlendMode(mode) self.blend = mode end
 function Widget:SetVertexColor(...) self.color = { ... } end
+function Widget:SetText(text) self.text = text end
+function Widget:GetText() return self.text or "" end
+function Widget:SetEnabled(enabled) self.enabled = enabled end
+function Widget:EnableMouse(enabled) self.mouseEnabled = enabled end
+function Widget:SetPoint(point, anchor, relativePoint, x, y)
+    if point == "CENTER" and anchor == UIParent then
+        self.x, self.y = x, y
+    end
+end
+function Widget:GetCenter() return self.x or 0, self.y or 0 end
+function Widget:StartMoving() self.dragging = true end
+function Widget:StopMovingOrSizing() self.dragging = false end
 Widget.RegisterUnitEvent = Widget.RegisterEvent
+
+function Widget:SetupMenu(generator)
+    self.options = {}
+    generator(self, {
+        CreateRadio = function(_, label, isSelected, setSelected, value)
+            self.options[label] = {
+                selected = function() return isSelected(value) end,
+                select = function() setSelected(value) end,
+            }
+        end,
+    })
+end
+
+function Widget:Update()
+    for label, option in pairs(self.options) do
+        if option.selected() then self.selection = label end
+    end
+end
 
 function Widget:CreateTexture()
     local texture = WidgetInstance(self)
@@ -61,15 +100,16 @@ function Widget:SetDurationText(_, options) self.durationFormatter = options.tex
 
 for _, method in ipairs({
     "SetSize", "SetFrameStrata", "SetMovable", "SetClampedToScreen", "RegisterForDrag",
-    "SetAllPoints", "SetPoint", "SetColorTexture", "SetTexCoord",
-    "SetWidth", "SetWordWrap", "SetText", "EnableMouse", "ClearAllPoints",
-    "SetEnabled", "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
+    "SetAllPoints", "SetColorTexture", "SetTexCoord", "SetAutoFocus", "ClearFocus",
+    "SetWidth", "SetWordWrap", "SetJustifyH", "ClearAllPoints",
+    "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
 }) do
     Widget[method] = function() end
 end
 
-function CreateFrame(_, _, parent)
+function CreateFrame(kind, _, parent)
     local frame = WidgetInstance(parent)
+    frame.kind = kind
     frames[#frames + 1] = frame
     return frame
 end
@@ -78,6 +118,9 @@ function UnitClass() return "聖騎士", "PALADIN" end
 function GetTime() return now end
 function InCombatLockdown() return locked end
 function IsPlayerSpell() return true end
+function GetActionInfo(slot) return "spell", slot == 1 and 20375 or 21084 end
+function GetBindingKey(action) return action == "ACTIONBUTTON1" and "2" or "4" end
+function GetBindingText(key) return key end
 
 UIParent = WidgetInstance()
 Enum = { NumericRuleFormatRounding = { Up = 1 } }
@@ -96,8 +139,7 @@ C_StringUtil = {
 }
 C_Timer = {
     After = function(delay, callback)
-        -- 本測試只推進回音／聖印到期，鍵位掃描與戰鬥顯示無關。
-        if delay > 0 then timers[#timers + 1] = { at = now + delay, callback = callback } end
+        timers[#timers + 1] = { at = now + delay, callback = callback }
     end,
 }
 C_UnitAuras = {
@@ -109,25 +151,22 @@ C_UnitAuras = {
 }
 CustomAuraContainerAuraProcessingPolicy = { None = 0 }
 SlashCmdList = {}
+SettingsPanel = WidgetInstance()
+function HideUIPanel(frame)
+    assert(frame == SettingsPanel)
+    settingsPanel:Hide()
+end
 Settings = {
-    VarType = { String = "string" },
-    RegisterVerticalLayoutCategory = function()
+    RegisterCanvasLayoutCategory = function(panel, name)
+        assert(name == "台服聖印回音提示")
+        settingsPanel = panel
         return { GetID = function() return 7 end }
     end,
-    RegisterProxySetting = function(_, _, _, _, default, getter, setter)
-        highlightSetting = { default = default, get = getter, set = setter }
-        return highlightSetting
-    end,
-    CreateControlTextContainer = function()
-        local options = {}
-        return {
-            Add = function(_, value, label) options[value] = label end,
-            GetData = function() return options end,
-        }
-    end,
-    CreateDropdown = function(_, _, options) highlightOptions = options() end,
     RegisterAddOnCategory = function() end,
-    OpenToCategory = function(id) openedCategory = id end,
+    OpenToCategory = function(id)
+        openedCategory = id
+        settingsPanel:Show()
+    end,
 }
 
 local function Fire(event, ...)
@@ -205,13 +244,44 @@ local function DisplayedDuration(spell)
     end
 end
 
-assert(loadfile(arg[1] or "SealEchoTW.lua"))()
+local function FindControls(kind, text, parent)
+    local controls = {}
+    for _, frame in ipairs(frames) do
+        if frame.kind == kind and (text == nil or frame.text == text)
+            and (parent == nil or frame.parent == parent) then
+            controls[#controls + 1] = frame
+        end
+    end
+    return controls
+end
+
+local source = arg[1] or "SealEchoTW.lua"
+local folder = source:match("^(.*[/\\])") or ""
+local addon = {}
+assert(loadfile(folder .. "Settings.lua"))("SealEchoTW", addon)
+assert(loadfile(source))("SealEchoTW", addon)
+SealEchoTWSettings = { command = "Q", righteousness = "ALT+Q", x = 120, y = -200 }
+ActionButton1 = { action = 1, bindingAction = "ACTIONBUTTON1" }
+ActionButton2 = { action = 2, bindingAction = "ACTIONBUTTON2" }
 Fire("PLAYER_LOGIN")
+AdvanceTime(now)
 assert(SealEchoTWSettings.righteousnessStacks == 1, "舊版設定應沿用 1 層回切")
-assert(highlightSetting.default == "cyan" and highlightSetting.get() == "cyan", "舊版設定應預設亮青外框")
-assert(highlightOptions.cyan and highlightOptions.pink and highlightOptions.white and highlightOptions.gold)
-SlashCmdList.SEALECHOTW("style")
-assert(openedCategory == 7, "不帶參數應開啟插件設定")
+SlashCmdList.SEALECHOTW("settings")
+assert(openedCategory == 7 and settingsPanel:IsVisible(), "設定指令應開啟插件設定頁")
+local stackMenu, styleMenu = unpack(FindControls("DropdownButton", nil, settingsPanel))
+assert(stackMenu.selection == "1 層" and styleMenu.selection == "亮青外框", "舊版設定應顯示預設門檻與樣式")
+assert(styleMenu.options["桃紅外框"] and styleMenu.options["亮白提示條"] and styleMenu.options["金色光暈"])
+local commandInput, righteousnessInput = unpack(FindControls("EditBox", nil, settingsPanel))
+assert(commandInput:GetText() == "Q" and righteousnessInput:GetText() == "ALT+Q", "應載入舊的鍵位文字")
+local hud = frames[1]
+assert(hud.x == 120 and hud.y == -200, "應載入舊的 HUD 位置")
+local sample = FindControls("Frame", nil, settingsPanel)[1]
+local sampleCommand, sampleRighteousness = unpack(FindControls("Frame", nil, sample))
+local commandGlow = FindControls("Frame", nil, sampleCommand)[1].textures[3]
+local righteousnessGlow = FindControls("Frame", nil, sampleRighteousness)[1].textures[3]
+assert(IsShown(righteousnessGlow) and not IsShown(commandGlow), "預設範例應預覽切正義")
+FindControls("Button", "預覽切命令", settingsPanel)[1]:OnClick()
+assert(IsShown(commandGlow) and not IsShown(righteousnessGlow) and not hud.shown, "頁內預覽應切換樣式而且維持戰鬥 HUD 隱藏")
 EnterCombat()
 assert(IsCueLit(1311704), "開戰未掛聖印時應亮命令")
 local openerGlow = DirectHighlight(1311704)
@@ -269,7 +339,7 @@ AdvanceTime(116)
 assert(IsCueLit(1311704) and not IsCueLit(1311703), "上一場的回音到期後應恢復開場補命令的提示")
 
 local setStacks = SlashCmdList.SEALECHOTW
-setStacks("stacks 3")
+stackMenu.options["3 層"].select()
 assert(SealEchoTWSettings.righteousnessStacks == 3, "應儲存每個角色選的回切層數")
 assert(IsCueLit(1311704), "沒有聖印時，省魔模式也應提醒先上命令")
 CastSeal(20375)
@@ -287,6 +357,7 @@ echoStacks[1311704] = 3
 assert(IsCueLit(1311704), "正義滿 3 層才提示回切")
 echoStacks[1311704] = 2
 setStacks("stacks 2")
+assert(stackMenu.selection == "2 層", "指令改門檻後應更新設定頁")
 assert(IsCueLit(1311704), "戰鬥中下調門檻應立即套用")
 echoStacks[1311704] = 1
 assert(not IsCueLit(1311704), "門檻為 2 時第一層不應亮命令")
@@ -297,15 +368,16 @@ assert(IsCueLit(1311704), "調回預設門檻應立即顯示回切")
 
 setStacks("stacks 2")
 echoStacks[1311704] = 2
-highlightSetting.set("pink")
+styleMenu.options["桃紅外框"].select()
 local pink = assert(ActiveNativeHighlight(1311704), "戰鬥中應立即套用選項的高亮樣式")
 assert(pink.texture == openerGlow.texture and pink.color[1] > pink.color[2])
+assert(commandGlow.color[1] > commandGlow.color[2], "頁內預覽應即時更新高亮")
 assert(openerGlow.color[2] == pink.color[2], "開場提示應套用同一樣式")
 setStacks("style white")
 local white = assert(ActiveNativeHighlight(1311704))
 assert(white.texture:match("WHITE8X8$") and SealEchoTWSettings.highlightStyle == "white")
 setStacks("style unknown")
-assert(highlightSetting.get() == "white", "未知樣式應保留原設定")
+assert(styleMenu.selection == "亮白提示條", "未知樣式應保留原設定")
 CastSeal(20375)
 echoStacks[1311703], echoStacks[1311704] = 3, nil
 assert(ActiveNativeHighlight(1311703).texture:match("WHITE8X8$"), "兩個聖印應套用同一樣式")
@@ -325,4 +397,38 @@ assert(DisplayedDuration(21084) == "1秒", "最後一秒應可讀取")
 AdvanceTime(158.25)
 assert(DisplayedDuration(21084) == nil, "聖印到期時應隱藏倒數")
 
-print("PASS: 聖印倒數、即時層數顯示、開戰補印、1–3 層回切門檻、跨戰鬥提示及高亮樣式")
+local autoCommand, autoRighteousness = unpack(FindControls("Button", "恢復自動偵測", settingsPanel))
+local applyCommand = FindControls("Button", "套用", settingsPanel)[1]
+commandInput:SetText("  |ALT+2  ")
+applyCommand:OnClick()
+assert(SealEchoTWSettings.command == "ALT+2" and commandInput:GetText() == "ALT+2", "套用應儲存純文字鍵位")
+autoCommand:OnClick()
+assert(SealEchoTWSettings.command == nil and commandInput:GetText() == "" and SealEchoTWSettings.righteousness == "ALT+Q")
+assert(sampleCommand.textures[2]:GetText() == "2", "命令應恢復顯示原生快捷鍵")
+setStacks("key righteousness SHIFT+4")
+assert(righteousnessInput:GetText() == "SHIFT+4", "指令改鍵位後應更新設定頁")
+autoRighteousness:OnClick()
+assert(SealEchoTWSettings.righteousness == nil and righteousnessInput:GetText() == "")
+assert(sampleRighteousness.textures[2]:GetText() == "4", "正義應恢復顯示原生快捷鍵")
+
+local move = FindControls("Button", "移動 HUD", settingsPanel)[1]
+local reset = FindControls("Button", "還原預設位置", settingsPanel)[1]
+assert(not move.enabled and not reset.enabled, "戰鬥中應停用移動及重置位置")
+LeaveCombat()
+assert(move.enabled and reset.enabled)
+move:OnClick()
+local finish = FindControls("Button", "完成並返回設定")[1]
+assert(hud.shown and hud.mouseEnabled and finish.shown and not settingsPanel:IsVisible())
+hud:OnDragStart()
+hud.x, hud.y = 60, -80
+hud:OnDragStop()
+finish:OnClick()
+assert(not hud.shown and not hud.mouseEnabled and not finish.shown and settingsPanel:IsVisible())
+assert(SealEchoTWSettings.x == 60 and SealEchoTWSettings.y == -80, "拖曳結束應儲存位置")
+reset:OnClick()
+assert(SealEchoTWSettings.x == nil and SealEchoTWSettings.y == nil and hud.x == 0 and hud.y == -136)
+move:OnClick()
+EnterCombat()
+assert(not hud.mouseEnabled and not finish.shown and not settingsPanel:IsVisible(), "進戰應退出拖曳")
+
+print("PASS: 聖印倒數、層數、切印、門檻、高亮與設定頁同步、鍵位文字及拖曳位置")

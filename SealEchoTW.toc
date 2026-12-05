@@ -1,7 +1,8 @@
 ## Interface: 16001
 ## Title: 台服聖印回音提示
 ## Notes: 懲戒聖騎士的切印提示、回音層數、聖印倒數與快捷鍵。
-## Version: 1.0.5
+## Version: 1.0.6
 ## SavedVariablesPerCharacter: SealEchoTWSettings
 
+Settings.lua
 SealEchoTW.lua
