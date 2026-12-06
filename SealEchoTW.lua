@@ -2,6 +2,7 @@ local addonName, addon = ...
 local _, class = UnitClass("player")
 addon.isPaladin = class == "PALADIN"
 if not addon.isPaladin then return end
+addon.holyShieldSpellID = 20925
 
 local command = {
     key = "command", name = "命令聖印", echo = 1311703,
@@ -14,21 +15,25 @@ local righteousness = {
     fallbackIcon = "Interface\\Icons\\Ability_ThunderBolt",
 }
 local seals = { command, righteousness }
-local sealBySpell = {}
+local sealBySpell = { [20420] = false }
+local protectionSealIDs = { [407798] = true } -- 殉難聖印
 for _, spellID in ipairs({
-    1311649, 1311656, 20163, 20419, 20420, 20421, 20422, 20423, -- 憤怒
+    1311649, 1311656, 20163, 20419, 20421, 20422, 20423, -- 憤怒
     20164, -- 公正
     20165, 20347, 20348, 20349, -- 光明
     20166, 20356, 20357, -- 智慧
     21082, 20162, 20305, 20306, 20307, 20308, -- 十字軍
 }) do
     sealBySpell[spellID] = false
+    protectionSealIDs[spellID] = true
 end
 for _, seal in ipairs(seals) do
     for _, spellID in ipairs(seal.ranks) do
         sealBySpell[spellID] = seal
+        protectionSealIDs[spellID] = true
     end
 end
+local holyShieldIDs = { [addon.holyShieldSpellID] = true, [20927] = true, [20928] = true, [1239570] = true }
 
 local bars = {
     "ActionButton", "MultiBarBottomLeftButton", "MultiBarBottomRightButton",
@@ -54,16 +59,19 @@ for _, style in ipairs(highlightStyles) do
 end
 local defaultHighlight = "cyan"
 local settings, activeSeal, activeUntil, preview, moving
-local talented, nativeReady, nativeFailed, bindingsQueued = false
+local mode, bindingsQueued
+local nativeReady, nativeFailed = {}, {}
 local runtimeGeneration, confirmedConfig = 0, nil
 local talentCheckPending = false
-local talentStatus = "正在確認解印之怒天賦。"
+local talentStatus = "正在確認聖騎士天賦。"
 local carriedCommandEchoUntil, waitingForRighteousnessHit
 local settingsCategory, RefreshSettings, finishMoveButton
 local UpdateMinimapVisibility, config
 local inCombat = false
-local commandCues, auraDisplays = {}, {}
+local commandCues = {}
+local auraDisplays = { retribution = {}, protection = {} }
 local hud, moveBackground, commandPrompt
+local protectionLive, protectionSample, CreateProtectionSample
 
 local function PositionHighlight(region, parent, style)
     region:ClearAllPoints()
@@ -76,6 +84,17 @@ local function ColorHighlight(texture, style)
     texture:SetVertexColor(unpack(style.color))
 end
 
+local function CreateIconTexture(iconFrame)
+    local border = iconFrame:CreateTexture(nil, "BACKGROUND")
+    border:SetPoint("TOPLEFT", -1, 1)
+    border:SetPoint("BOTTOMRIGHT", 1, -1)
+    border:SetColorTexture(0.36, 0.30, 0.20, 1)
+    local icon = iconFrame:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints()
+    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    return icon
+end
+
 local function CreateSealIcon(parent, seal, x)
     local tile = CreateFrame("Frame", nil, parent)
     tile:SetSize(84, 78)
@@ -84,14 +103,7 @@ local function CreateSealIcon(parent, seal, x)
     local iconFrame = CreateFrame("Frame", nil, tile)
     iconFrame:SetSize(iconSize, iconSize)
     iconFrame:SetPoint("TOP", tile, "TOP", 0, -3)
-    local border = iconFrame:CreateTexture(nil, "BACKGROUND")
-    border:SetPoint("TOPLEFT", -1, 1)
-    border:SetPoint("BOTTOMRIGHT", 1, -1)
-    border:SetColorTexture(0.36, 0.30, 0.20, 1)
-    local icon = iconFrame:CreateTexture(nil, "ARTWORK")
-    icon:SetAllPoints()
-    icon:SetTexture(C_Spell.GetSpellTexture(seal.ranks[1]) or seal.fallbackIcon)
-    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    CreateIconTexture(iconFrame):SetTexture(C_Spell.GetSpellTexture(seal.ranks[1]) or seal.fallbackIcon)
 
     local name = tile:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     name:SetPoint("TOP", iconFrame, "BOTTOM", 0, -4)
@@ -105,7 +117,7 @@ local function CreateSealIcon(parent, seal, x)
     local directGlow = iconFrame:CreateTexture(nil, "OVERLAY")
     directGlow:Hide()
 
-    return iconFrame, binding, directGlow
+    return iconFrame, binding, directGlow, tile
 end
 
 local function CreateCommandPrompt(iconFrame)
@@ -124,13 +136,14 @@ local function CreateCommandPrompt(iconFrame)
 end
 
 local function CreateIcon(seal, x)
-    local iconFrame, binding, directGlow = CreateSealIcon(hud, seal, x)
+    local iconFrame, binding, directGlow, tile = CreateSealIcon(hud, seal, x)
     local cue = CreateFrame("Frame", nil, iconFrame)
     cue:SetAllPoints()
     cue:SetAlpha(0)
 
     seal.binding = binding
     seal.iconFrame = iconFrame
+    seal.tile = tile
     seal.directGlow = directGlow
     seal.cue = cue
 end
@@ -162,7 +175,7 @@ local function Safe(value)
 end
 
 local function RefreshBindings()
-    if not talented then return end
+    if mode ~= "retribution" then return end
     local found = {}
     for _, prefix in ipairs(bars) do
         for index = 1, 12 do
@@ -193,7 +206,7 @@ local function SetBindingLabel(key, label)
     label = (label or ""):gsub("[|%c]", ""):match("^%s*(.-)%s*$")
     if label == "auto" or label == "" then label = nil end
     settings[key] = label
-    if talented then
+    if mode == "retribution" then
         RefreshBindings()
     elseif RefreshSettings then
         RefreshSettings()
@@ -202,7 +215,7 @@ end
 
 local function QueueBindings()
     -- 等快捷列先套用新頁面的動作，再讀按鈕的 action 欄位。
-    if not talented or bindingsQueued then return end
+    if mode ~= "retribution" or bindingsQueued then return end
     local generation = runtimeGeneration
     bindingsQueued = true
     C_Timer.After(0, function()
@@ -214,8 +227,14 @@ end
 
 local function Render()
     if not hud then return end
-    hud:SetShown(not not (talented and (moving or preview or inCombat)))
-    if not talented then return end
+    hud:SetShown(mode == "protection" or (mode == "retribution" and not not (moving or preview or inCombat)))
+    if mode == "protection" then
+        local showSample = moving or preview == "protection"
+        if showSample and not protectionSample then protectionSample = CreateProtectionSample(hud) end
+        if protectionSample then protectionSample:SetShown(not not showSample) end
+        protectionLive:SetShown(not showSample)
+    end
+    if mode ~= "retribution" then return end
     local carriedFullEcho = carriedCommandEchoUntil and carriedCommandEchoUntil > GetTime()
     local canSwitchToRighteousness = activeSeal == command or (not activeSeal and carriedFullEcho)
     local followRighteousnessStacks = activeSeal == righteousness
@@ -261,7 +280,7 @@ local function ReadActiveSeal()
 end
 
 local function RefreshAuras()
-    if not talented or inCombat or InCombatLockdown() then return end
+    if mode ~= "retribution" or inCombat or InCombatLockdown() then return end
 
     -- 用離戰時讀到的三層回音銜接下一場，戰鬥中的亮燈仍由原生增益元件處理。
     local ok, echo = pcall(C_UnitAuras.GetPlayerAuraBySpellID, command.echo)
@@ -289,7 +308,7 @@ local function RefreshAuras()
     ReadActiveSeal()
 end
 
-local function CreateAuraDisplay(parent, includeSpellIDs, initialize)
+local function CreateAuraDisplay(displayMode, parent, includeSpellIDs, initialize)
     -- 玩家增益的篩選與顯示交給客戶端。
     local display = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
     display:SetPoint("TOPLEFT")
@@ -305,7 +324,7 @@ local function CreateAuraDisplay(parent, includeSpellIDs, initialize)
         end,
     })
     display:SetAuraSlotEnabled("Aura", true)
-    auraDisplays[#auraDisplays + 1] = display
+    table.insert(auraDisplays[displayMode], display)
 end
 
 local function CreateAuraCue(parent, echoID, minimumStacks)
@@ -315,7 +334,7 @@ local function CreateAuraCue(parent, echoID, minimumStacks)
         layer:SetAllPoints()
         layer:SetAlpha(style.id == settings.highlightStyle and 1 or 0)
         table.insert(style.cueFrames, layer)
-        CreateAuraDisplay(layer, { [echoID] = true }, function(button)
+        CreateAuraDisplay("retribution", layer, { [echoID] = true }, function(button)
             local glow = CreateFrame("StatusBar", nil, button)
             PositionHighlight(glow, button, style)
             glow:SetStatusBarTexture(style.texture)
@@ -381,33 +400,43 @@ local function CreatePreviewIcon(parent, seal, x)
     end
 end
 
-local function CreateStackDisplays()
+local function CreateCountFormatter()
     local formatter = C_StringUtil.CreateNumericRuleFormatter()
     formatter:SetBreakpoints({ { threshold = 0, format = "%d", step = 1 } })
+    return formatter
+end
+
+local function CreateStackDisplays()
+    local formatter = CreateCountFormatter()
     for _, seal in ipairs(seals) do
-        CreateAuraDisplay(CreateIconOverlay(seal.iconFrame), { [seal.echo] = true }, function(button)
+        CreateAuraDisplay("retribution", CreateIconOverlay(seal.iconFrame), { [seal.echo] = true }, function(button)
             button:SetApplicationCount(CreateStackLabel(button), { formatter = formatter })
         end)
     end
 end
 
-local function CreateDurationDisplays()
+local function CreateDurationFormatter()
     local formatter = C_StringUtil.CreateNumericRuleFormatter()
     formatter:SetBreakpoints({ {
         threshold = 0, format = "%d秒", step = 1, rounding = Enum.NumericRuleFormatRounding.Up,
     } })
+    return formatter
+end
+
+local function CreateDurationDisplays()
+    local formatter = CreateDurationFormatter()
     for _, seal in ipairs(seals) do
         local includeSpellIDs = {}
         for _, spellID in ipairs(seal.ranks) do includeSpellIDs[spellID] = true end
 
-        CreateAuraDisplay(CreateIconOverlay(seal.iconFrame), includeSpellIDs, function(button)
+        CreateAuraDisplay("retribution", CreateIconOverlay(seal.iconFrame), includeSpellIDs, function(button)
             button:SetDurationText(CreateDurationLabel(button), { textFormatter = formatter })
         end)
     end
 end
 
-local function InitializeNativeDisplays()
-    if not nativeReady and not nativeFailed then
+local function InitializeRetributionDisplays()
+    if not nativeReady.retribution and not nativeFailed.retribution then
         local ok, failure = pcall(function()
             CreateAuraCue(righteousness.cue, command.echo, maxEchoStacks)
             -- 離戰時先建好各門檻，戰鬥中改設定只切換一般容器的透明度。
@@ -419,8 +448,8 @@ local function InitializeNativeDisplays()
                 CreateAuraCue(cue, righteousness.echo, threshold)
             end
         end)
-        nativeReady, nativeFailed = ok, not ok
-        if nativeFailed then
+        nativeReady.retribution, nativeFailed.retribution = ok, not ok
+        if not ok then
             print("聖印回音提示：原生增益顯示初始化失敗。", failure)
         else
             local countsReady, countError = pcall(CreateStackDisplays)
@@ -433,7 +462,51 @@ local function InitializeNativeDisplays()
             end
         end
     end
-    return nativeReady
+    return nativeReady.retribution
+end
+
+local function CreateProtectionSlot(parent, x)
+    local slot = CreateFrame("Frame", nil, parent)
+    slot:SetSize(iconSize, iconSize)
+    slot:SetPoint("TOP", parent, "TOP", x, -3)
+    return slot
+end
+
+CreateProtectionSample = function(parent)
+    local sample = CreateFrame("Frame", nil, parent)
+    sample:SetAllPoints()
+    local seal = CreateProtectionSlot(sample, -45)
+    local shield = CreateProtectionSlot(sample, 45)
+    CreateIconTexture(seal):SetTexture(C_Spell.GetSpellTexture(1311649))
+    CreateIconTexture(shield):SetTexture(C_Spell.GetSpellTexture(addon.holyShieldSpellID))
+    CreateDurationLabel(seal):SetText("18秒")
+    CreateDurationLabel(shield):SetText("8秒")
+    CreateStackLabel(shield):SetText("4")
+    return sample
+end
+
+local function InitializeProtectionDisplays()
+    if not nativeReady.protection and not nativeFailed.protection then
+        protectionLive = CreateFrame("Frame", nil, hud)
+        protectionLive:SetAllPoints()
+        protectionLive:Hide()
+        local ok, failure = pcall(function()
+            local durationFormatter = CreateDurationFormatter()
+            local countFormatter = CreateCountFormatter()
+            local function InitializeIcon(button)
+                button:SetIcon(CreateIconTexture(button))
+                button:SetDurationText(CreateDurationLabel(button), { textFormatter = durationFormatter })
+            end
+            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, -45), protectionSealIDs, InitializeIcon)
+            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, 45), holyShieldIDs, function(button)
+                InitializeIcon(button)
+                button:SetApplicationCount(CreateStackLabel(button), { formatter = countFormatter })
+            end)
+        end)
+        nativeReady.protection, nativeFailed.protection = ok, not ok
+        if not ok then print("聖印回音提示：防護增益顯示初始化失敗。", failure) end
+    end
+    return nativeReady.protection
 end
 
 local function RestorePosition()
@@ -467,7 +540,7 @@ local function StartMoving()
 end
 
 local function CanMoveHUD()
-    return talented and not inCombat and not InCombatLockdown()
+    return mode ~= nil and not inCombat and not InCombatLockdown()
 end
 
 local function OpenSettings()
@@ -544,12 +617,14 @@ end
 SLASH_SEALECHOTW1 = "/sealecho"
 SlashCmdList.SEALECHOTW = function(message)
     local operation, rest = message:match("^%s*(%S*)%s*(.-)%s*$")
-    if not talented and (operation == "preview" or operation == "move") then
+    if not mode and (operation == "preview" or operation == "move") then
         print("聖印回音提示：" .. talentStatus)
         return
     end
     if operation == "preview" then
-        if preview == nil then
+        if mode == "protection" then
+            if preview then preview = nil else preview = "protection" end
+        elseif preview == nil then
             preview = righteousness
         elseif preview == righteousness then
             preview = command
@@ -599,11 +674,11 @@ SlashCmdList.SEALECHOTW = function(message)
 end
 
 local events = CreateFrame("Frame")
-local combatEvents = {
-    "PLAYER_REGEN_DISABLED", "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED",
+local retributionEvents = {
+    "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED",
     "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
 }
-local combatUnitEvents = { "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" }
+local retributionUnitEvents = { "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" }
 local talentEvents = {
     PLAYER_ENTERING_WORLD = true,
     PLAYER_REGEN_ENABLED = true,
@@ -620,23 +695,37 @@ for event in pairs(talentEvents) do
     pcall(events.RegisterEvent, events, event)
 end
 
-local function SetRuntimeActive(enabled)
-    if enabled == talented then return end
-    talented = enabled
+local function SetRuntimeMode(nextMode)
+    if nextMode == mode then return end
+    local previousMode = mode
+    mode = nextMode
     runtimeGeneration = runtimeGeneration + 1
-    if enabled then
-        for _, event in ipairs(combatEvents) do events:RegisterEvent(event) end
-        for _, event in ipairs(combatUnitEvents) do events:RegisterUnitEvent(event, "player") end
-    else
-        for _, event in ipairs(combatEvents) do events:UnregisterEvent(event) end
-        for _, event in ipairs(combatUnitEvents) do events:UnregisterEvent(event) end
-        FinishMoving()
-        activeSeal, activeUntil, preview, bindingsQueued = nil, nil, nil, nil
+    FinishMoving()
+    preview = nil
+    if mode then events:RegisterEvent("PLAYER_REGEN_DISABLED") else events:UnregisterEvent("PLAYER_REGEN_DISABLED") end
+    if previousMode == "retribution" then
+        for _, event in ipairs(retributionEvents) do events:UnregisterEvent(event) end
+        for _, event in ipairs(retributionUnitEvents) do events:UnregisterEvent(event) end
+        activeSeal, activeUntil, bindingsQueued = nil, nil, nil
         carriedCommandEchoUntil, waitingForRighteousnessHit = nil, false
         for _, seal in ipairs(seals) do seal.bindingLabel = nil end
     end
-    for _, display in ipairs(auraDisplays) do display:SetEnabled(enabled) end
-    if enabled and not UpdateMinimapVisibility then UpdateMinimapVisibility = addon.RegisterMinimap(config) end
+    if mode == "retribution" then
+        for _, event in ipairs(retributionEvents) do events:RegisterEvent(event) end
+        for _, event in ipairs(retributionUnitEvents) do events:RegisterUnitEvent(event, "player") end
+    end
+    if previousMode then
+        for _, display in ipairs(auraDisplays[previousMode]) do display:SetEnabled(false) end
+    end
+    if mode then
+        for _, display in ipairs(auraDisplays[mode]) do display:SetEnabled(true) end
+    end
+    for _, seal in ipairs(seals) do
+        if seal.tile then seal.tile:SetShown(mode == "retribution") end
+    end
+    if protectionLive then protectionLive:Hide() end
+    if protectionSample then protectionSample:Hide() end
+    if mode and not UpdateMinimapVisibility then UpdateMinimapVisibility = addon.RegisterMinimap(config) end
     if UpdateMinimapVisibility then UpdateMinimapVisibility() end
 end
 
@@ -646,25 +735,31 @@ local function RefreshTalent()
         return
     end
 
-    local learned, configID = addon.ReadTalent()
-    talentCheckPending = learned == nil
+    local retribution, configID, protection = addon.ReadTalent()
+    talentCheckPending = protection == nil or (not protection and retribution == nil)
     -- 同一配置暫時有未套用的變更時，沿用上一次確認的結果。
-    if learned == nil and configID and configID == confirmedConfig then return end
-    confirmedConfig = learned ~= nil and configID or nil
-    if learned == true then
+    if talentCheckPending and configID and configID == confirmedConfig then return end
+    confirmedConfig = (not talentCheckPending or retribution) and configID or nil
+    if protection then
         CreateHUD()
-        local ready = InitializeNativeDisplays()
+        local ready = InitializeProtectionDisplays()
+        talentStatus = ready and "防護模式已啟用。" or "神聖之盾已學習，請重載介面以重新初始化提示。"
+        SetRuntimeMode(ready and "protection" or nil)
+    elseif retribution then
+        CreateHUD()
+        local ready = InitializeRetributionDisplays()
         talentStatus = not ready and "解印之怒已學習，請重載介面以重新初始化提示。" or nil
-        SetRuntimeActive(ready)
+        SetRuntimeMode(ready and "retribution" or nil)
     else
-        talentStatus = learned == false and "點出「解印之怒」後啟用 HUD 和小地圖圖示。" or "正在確認解印之怒天賦。"
-        SetRuntimeActive(false)
+        talentStatus = talentCheckPending and "正在確認聖騎士天賦。"
+            or "點出「解印之怒」或「神聖之盾」後啟用 HUD 和小地圖圖示。"
+        SetRuntimeMode(nil)
     end
 end
 
 local function RefreshCharacter(checkTalent)
     if checkTalent then RefreshTalent() end
-    if talented then
+    if mode == "retribution" then
         RefreshAuras()
         QueueBindings()
     end
@@ -689,12 +784,15 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             setStacks = SetRighteousnessStacks,
             setBinding = SetBindingLabel,
             createPreviewIcon = CreatePreviewIcon,
+            createProtectionSample = CreateProtectionSample,
             canMove = CanMoveHUD,
             move = MoveFromSettings,
             resetPosition = ResetPosition,
             openSettings = OpenSettings,
             setMinimapShown = SetMinimapShown,
-            isActive = function() return talented end,
+            isActive = function() return mode ~= nil end,
+            isRetribution = function() return mode == "retribution" end,
+            isProtection = function() return mode == "protection" end,
             getStatus = function() return talentStatus end,
             getMinimapIcon = function() return C_Spell.GetSpellTexture(command.ranks[1]) or command.fallbackIcon end,
         }
@@ -717,7 +815,7 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         Render()
         if RefreshSettings then RefreshSettings() end
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-        if not talented or not Safe(spellID) then return end
+        if mode ~= "retribution" or not Safe(spellID) then return end
         local seal = sealBySpell[spellID]
         if seal == nil then return end
         waitingForRighteousnessHit = seal == righteousness
@@ -727,7 +825,7 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         SetActiveSeal(seal or nil, seal and GetTime() + 30 or nil)
         Render()
     elseif event == "UNIT_AURA" then
-        if talented and not inCombat then
+        if mode == "retribution" and not inCombat then
             RefreshAuras()
             Render()
         end

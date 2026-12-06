@@ -104,14 +104,18 @@ function addon.RegisterMinimap(config)
         if self:GetScript("OnUpdate") then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("台服聖印回音提示")
-        GameTooltip:AddDoubleLine("回切門檻", ("%d 層"):format(config.values.righteousnessStacks))
-        for _, style in ipairs(config.styles) do
-            if style.id == config.values.highlightStyle then
-                GameTooltip:AddDoubleLine("切印高亮", style.label)
-                break
+        if config.isProtection() then
+            GameTooltip:AddLine("防護模式・點一下開設定")
+        else
+            GameTooltip:AddDoubleLine("回切門檻", ("%d 層"):format(config.values.righteousnessStacks))
+            for _, style in ipairs(config.styles) do
+                if style.id == config.values.highlightStyle then
+                    GameTooltip:AddDoubleLine("切印高亮", style.label)
+                    break
+                end
             end
+            GameTooltip:AddLine("左鍵開設定・右鍵快速設定")
         end
-        GameTooltip:AddLine("左鍵開設定・右鍵快速設定")
         GameTooltip:AddLine("按住左鍵拖曳圖示")
         GameTooltip:Show()
     end)
@@ -131,7 +135,7 @@ function addon.RegisterMinimap(config)
     button:SetScript("OnClick", function(self, mouseButton)
         if dragged then return end
         HideTooltip(self)
-        if mouseButton == "RightButton" then
+        if mouseButton == "RightButton" and config.isRetribution() then
             OpenQuickSettings(self, config)
         else
             config.openSettings()

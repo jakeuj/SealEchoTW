@@ -49,7 +49,7 @@ local function BindingRow(panel, config, seal, y)
             savedLabel = label
             input:SetText(label)
         end
-        if config.isActive() then
+        if config.isRetribution() then
             current:SetText("目前顯示 " .. (seal.bindingLabel or "未綁定"))
         else
             current:SetText(label ~= "" and ("啟用後顯示 " .. label) or "啟用後自動偵測")
@@ -107,10 +107,16 @@ function addon.RegisterSettings(config)
     local sample = CreateFrame("Frame", nil, panel)
     sample:SetSize(184, 84)
     sample:SetPoint("TOPLEFT", panel, "TOPLEFT", 24, -398)
-    local ShowCommand, ShowRighteousness
+    local ShowCommand, ShowRighteousness, protectionSample
     local preview = "righteousness"
     local function RefreshPreview()
-        local active = config.isActive()
+        local protection = config.isProtection()
+        if protection and not protectionSample then
+            protectionSample = config.createProtectionSample(panel)
+            protectionSample:SetAllPoints(sample)
+        end
+        if protectionSample then protectionSample:SetShown(protection) end
+        local active = config.isRetribution()
         sample:SetShown(active)
         if not active then return end
         if not ShowCommand then
@@ -151,14 +157,13 @@ function addon.RegisterSettings(config)
     end)
 
     local function Refresh(resetDraft)
-        local active = config.isActive()
         status:SetText(config.getStatus() or "")
         stacks:Update()
         style:Update()
         RefreshCommand(resetDraft)
         RefreshRighteousness(resetDraft)
         RefreshPreview()
-        for _, button in ipairs(previewButtons) do button:SetEnabled(active) end
+        for _, button in ipairs(previewButtons) do button:SetEnabled(config.isRetribution()) end
         local canMove = config.canMove()
         move:SetEnabled(canMove)
         reset:SetEnabled(canMove)

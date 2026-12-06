@@ -1,4 +1,5 @@
 local frames, nativeCues, nativeCounts, nativeDurations = {}, {}, {}, {}
+local nativeIcons, shieldRanks = {}, { [1] = 0, [2] = 0 }
 local locked, activeSpell, activeExpiration = false, nil, nil
 local echoStacks = {}
 local now, timers = 100, {}
@@ -120,6 +121,9 @@ function Widget:AddAuraSlot(_, _, options)
     if button.stackRange then
         nativeCues[spell] = nativeCues[spell] or {}
         table.insert(nativeCues[spell], button)
+    elseif button.icon then
+        button.candidates = candidates
+        for spellID in pairs(candidates) do nativeIcons[spellID] = button end
     elseif button.formatter then
         nativeCounts[spell] = button
     elseif button.durationFormatter then
@@ -134,6 +138,7 @@ function Widget:SetApplicationBar(bar, options)
 end
 function Widget:SetApplicationCount(_, options) self.formatter = options.formatter end
 function Widget:SetDurationText(_, options) self.durationFormatter = options.textFormatter end
+function Widget:SetIcon(icon) self.icon = icon end
 
 for _, method in ipairs({
     "SetFrameStrata", "SetMovable", "SetClampedToScreen", "SetClampRectInsets", "RegisterForDrag",
@@ -169,13 +174,17 @@ C_Traits = {
     GetConfigInfo = function() return { treeIDs = { 1 } } end,
     GetTreeNodes = function()
         treeReads = treeReads + 1
-        return { 11 }
+        return { 11, 12 }
     end,
-    GetNodeInfo = function(configID)
-        return { entryIDs = { 21 }, activeEntry = { entryID = 21 }, currentRank = ranks[configID] }
+    GetNodeInfo = function(configID, nodeID)
+        local entryID = nodeID + 10
+        return {
+            entryIDs = { entryID }, activeEntry = { entryID = entryID },
+            currentRank = nodeID == 11 and ranks[configID] or shieldRanks[configID],
+        }
     end,
-    GetEntryInfo = function() return { definitionID = 31 } end,
-    GetDefinitionInfo = function() return { spellID = 1310735 } end,
+    GetEntryInfo = function(_, entryID) return { definitionID = entryID + 10 } end,
+    GetDefinitionInfo = function(definitionID) return { spellID = definitionID == 31 and 1310735 or 20925 } end,
 }
 
 UIParent = WidgetInstance()
@@ -659,3 +668,70 @@ Fire("TRAIT_CONFIG_UPDATED")
 assert(minimapButton.shown and #frames == frameCount, "洗點後重新學會應重用元件與偏好")
 
 print("PASS: 職業與天賦啟停、設定頁、小地圖、拖曳和原有戰鬥提示")
+
+talentConfig, shieldRanks[2], staged = 2, 1, true
+Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
+assert(not hud.shown and not next(nativeIcons), "切換到尚未套用神聖之盾的配置時應等待確認")
+staged = false
+activeSpell, activeExpiration = 20423, now + 30
+Fire("TRAIT_CONFIG_UPDATED")
+local sealDisplay, shieldDisplay = assert(nativeIcons[20423]), assert(nativeIcons[20925])
+assert(minimapButton.shown and move.enabled and not sample.shown, "防護模式可開啟設定與移動，應收起懲戒預覽")
+assert(not IsShown(liveCommandIcon) and not IsListening("UNIT_AURA"), "防護模式應停用懲戒顯示與事件")
+assert(nativeIcons[21084] == sealDisplay and nativeIcons[20166] == sealDisplay and nativeIcons[407798] == sealDisplay,
+    "切換各類聖印時應重用同一個左側原生圖示")
+assert(nativeIcons[20927] == shieldDisplay and nativeIcons[20928] == shieldDisplay and nativeIcons[1239570] == shieldDisplay,
+    "神聖之盾各等級都應匹配同一個右側原生圖示")
+assert(sealDisplay.anchor.offsetX < 0 and shieldDisplay.anchor.offsetX > 0, "聖印應在左側，神聖之盾應在右側")
+
+local shieldSpell, shieldExpiration, shieldCharges = 1239570, now + 10, 4
+local function ProtectionAura(button)
+    if not button.parent.enabled or not IsShown(button) then return end
+    if activeSpell and button.candidates[activeSpell] and activeExpiration > now then
+        return activeSpell, button.durationFormatter:FormatNumber(activeExpiration - now)
+    end
+    if shieldSpell and button.candidates[shieldSpell] and shieldExpiration > now then
+        return shieldSpell, button.durationFormatter:FormatNumber(shieldExpiration - now),
+            button.formatter:FormatNumber(shieldCharges)
+    end
+end
+
+local shownSeal, sealTime = ProtectionAura(sealDisplay)
+assert(shownSeal == 20423 and sealTime == "30秒", "開戰前應顯示已生效的憤怒聖印及倒數")
+SlashCmdList.SEALECHOTW("preview")
+assert(ProtectionAura(sealDisplay) == nil and ProtectionAura(shieldDisplay) == nil, "預覽時應隱藏即時圖示")
+local readsBeforeProtection = auraReads
+EnterCombat()
+local shownShield, shieldTime, charges = ProtectionAura(shieldDisplay)
+assert(shownShield == 1239570 and shieldTime == "10秒" and charges == "4", "開戰應退出預覽並顯示神聖之盾倒數與次數")
+CastSeal(21084)
+shieldCharges = 1
+AdvanceTime(now + 2.3)
+shownSeal, sealTime = ProtectionAura(sealDisplay)
+shownShield, shieldTime, charges = ProtectionAura(shieldDisplay)
+assert(shownSeal == 21084 and sealTime == "28秒", "戰鬥中換印時左側應跟著更新")
+assert(shownShield == 1239570 and shieldTime == "8秒" and charges == "1", "神聖之盾應持續顯示最後一次")
+shieldSpell = nil
+assert(ProtectionAura(shieldDisplay) == nil and ProtectionAura(sealDisplay) == 21084, "用完次數只應收起神聖之盾")
+AdvanceTime(activeExpiration)
+assert(ProtectionAura(sealDisplay) == nil and auraReads == readsBeforeProtection, "聖印到期應收起，防護模式無需讀取受限增益")
+
+talentConfig = 1
+Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
+assert(sealDisplay.parent.enabled and not IsShown(liveCommandIcon), "戰鬥中應延後套用配置切換")
+LeaveCombat()
+assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA") and not hud.shown, "離戰後應恢復懲戒模式")
+EnterCombat()
+assert(IsShown(liveCommandIcon) and IsShown(openerPrompt), "從防護切回懲戒後應正常提示補命令")
+LeaveCombat()
+shieldRanks[1] = 1
+Fire("TRAIT_CONFIG_UPDATED")
+assert(sealDisplay.parent.enabled and not IsShown(liveCommandIcon), "兩個天賦同時點出時應優先顯示防護模式")
+shieldRanks[1], staged = 0, true
+Fire("TRAIT_CONFIG_UPDATED")
+assert(sealDisplay.parent.enabled, "未套用的洗點應延用已確認的防護狀態")
+staged = false
+Fire("TRAIT_CONFIG_UPDATED")
+assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA"), "洗掉神聖之盾後應恢復解印之怒提示")
+
+print("PASS: 防護模式啟用及切換、聖印倒數、神聖之盾倒數與次數")
