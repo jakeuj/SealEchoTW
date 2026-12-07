@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>台服聖印回音提示｜Seal Echo TW</title>
+  <meta name="description" content="《魔獸世界：永恆》懲戒聖騎士的繁中插件。安裝 Seal Echo TW，查看命令與正義聖印的切換提示、回音層數、剩餘時間與快捷鍵。">
+  <link rel="canonical" href="https://jakeuj.com/SealEchoTW/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_TW">
+  <meta property="og:title" content="台服聖印回音提示｜Seal Echo TW">
+  <meta property="og:description" content="《魔獸世界：永恆》懲戒聖騎士的切印提示。查看插件下載、安裝步驟與繁中設定。">
+  <meta property="og:url" content="https://jakeuj.com/SealEchoTW/">
+  <meta property="og:image" content="https://media.forgecdn.net/attachments/2340/895/2026-12-06_04-33-50.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="330">
+  <meta property="og:image:height" content="224">
+  <meta property="og:image:alt" content="遊戲中的聖印 HUD 顯示切回命令聖印的亮青外框。">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要內容</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="wordmark" href="./">Seal Echo TW</a>
+      <nav aria-label="頁內導覽">
+        <a href="#cues">切印提示</a>
+        <a href="#install">安裝</a>
+        <a href="#settings">設定</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="game">《魔獸世界：永恆》懲戒聖騎士插件</p>
+        <h1><span>台服聖印</span><span>回音提示</span></h1>
+        <p class="intro">看一眼 HUD，就知道何時該切換命令聖印與正義聖印。回音層數、剩餘秒數和快捷鍵都在圖示旁。</p>
+        <div class="actions">
+          <a class="action action-primary" href="https://www.curseforge.com/wow/addons/seal-echo-tw">到 CurseForge 下載</a>
+          <a class="action action-secondary" href="#install">查看安裝方式</a>
+        </div>
+      </div>
+
+      <figure class="hud">
+        <div class="hud-frame">
+          <img src="https://media.forgecdn.net/attachments/2340/895/2026-12-06_04-33-50.jpg"
+               width="330" height="224"
+               alt="命令聖印亮起青色外框。正義聖印剩餘 21 秒，累積 3 層回音。">
+        </div>
+        <figcaption>亮青外框提示切回命令聖印。快捷鍵顯示在圖示下方。</figcaption>
+      </figure>
+    </section>
+
+    <section class="guide-section" id="cues">
+      <div class="section-intro">
+        <h2>什麼時候切印？</h2>
+        <p>圖示右上角是回音層數，左下角是當前聖印的剩餘秒數。</p>
+      </div>
+      <ol class="cues">
+        <li>
+          <h3>開場補命令</h3>
+          <p>開戰時若沒有聖印，也沒有上一場留下的 3 層命令回音，命令聖印上方會出現「補命令」。</p>
+        </li>
+        <li>
+          <h3>命令回音滿 3 層</h3>
+          <p>正義聖印圖示會亮起。按下你的快捷鍵切成正義聖印。</p>
+        </li>
+        <li>
+          <h3>正義回音達到門檻</h3>
+          <p>命令聖印圖示亮起時，按鍵切回命令聖印。預設門檻為 1 層，也可調到 2 或 3 層以減少切印次數。</p>
+        </li>
+      </ol>
+    </section>
+
+    <div class="guide-grid">
+      <section class="guide-section" id="install">
+        <h2>安裝與啟用</h2>
+        <ol class="install-steps">
+          <li>從 CurseForge 安裝。手動安裝時，將含有 <code>SealEchoTW.toc</code> 的 <code>SealEchoTW</code> 資料夾放入 <code>_forever_/Interface/AddOns/</code>。</li>
+          <li>重新啟動遊戲，在角色選單的插件清單啟用「台服聖印回音提示」。</li>
+          <li>點出懲戒天賦「解印之怒」，將命令聖印與正義聖印拖到遊戲內建快捷列並綁定按鍵。</li>
+        </ol>
+      </section>
+
+      <section class="guide-section" id="settings">
+        <h2>設定與預覽</h2>
+        <dl class="commands">
+          <div>
+            <dt><code>/sealecho settings</code></dt>
+            <dd>開啟繁中設定。可調整回切門檻、高亮樣式及快捷鍵顯示。</dd>
+          </div>
+          <div>
+            <dt><code>/sealecho preview</code></dt>
+            <dd>預覽切正義與切回命令時的提示。</dd>
+          </div>
+          <div>
+            <dt><code>/sealecho move</code></dt>
+            <dd>離開戰鬥後拖曳 HUD，再輸入一次鎖定位置。</dd>
+          </div>
+        </dl>
+        <p class="help">快捷鍵沒顯示？先確認技能已放在遊戲內建快捷列並綁鍵。使用巨集或自訂快捷列時，可在設定頁手動填入實際按鍵。</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a href="https://jakeuj.com/">Jakeuj 筆記本</a>
+      <a href="https://github.com/jakeuj/SealEchoTW">GitHub 原始碼</a>
+    </div>
+  </footer>
+</body>
+</html>
