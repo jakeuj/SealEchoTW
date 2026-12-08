@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: 台服聖印回音提示
 ## Notes: 懲戒聖騎士的切印與回音提示，防護聖騎士的聖印與神聖之盾監控。
-## Version: 1.0.9
+## Version: 1.0.10
 ## SavedVariablesPerCharacter: SealEchoTWSettings
 
 SealEchoTW.lua
