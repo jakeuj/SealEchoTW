@@ -1,6 +1,7 @@
 local frames, nativeCues, nativeCounts, nativeDurations = {}, {}, {}, {}
 local nativeIcons, shieldRanks = {}, { [1] = 0, [2] = 0 }
 local locked, activeSpell, activeExpiration = false, nil, nil
+local visibilityDrivers = {}
 local echoStacks = {}
 local now, timers = 100, {}
 local settingsPanel, openedCategory
@@ -16,6 +17,7 @@ local function WidgetInstance(parent)
 end
 
 function Widget:SetShown(shown)
+    assert(not locked or not self.protected, "戰鬥鎖定時不得更改施法按鈕顯示")
     if self.shown == shown then return end
     self.shown = shown
     local callback = shown and self.OnShow or not shown and self.OnHide
@@ -54,6 +56,7 @@ function Widget:GetChecked() return self.checked end
 function Widget:SetEnabled(enabled) self.enabled = enabled end
 function Widget:EnableMouse(enabled) self.mouseEnabled = enabled end
 function Widget:SetPoint(point, anchor, relativePoint, x, y)
+    assert(not locked or not self.protected, "戰鬥鎖定時不得移動施法按鈕")
     self.anchor = anchor
     self.point = point
     self.relativePoint = relativePoint
@@ -65,6 +68,13 @@ end
 function Widget:GetCenter() return self.x or 0, self.y or 0 end
 function Widget:StartMoving() self.dragging = true end
 function Widget:StopMovingOrSizing() self.dragging = false end
+function Widget:SetAttribute(key, value)
+    assert(self.protected and not locked, "施法屬性應預先設定")
+    self.attributes[key] = value
+end
+function Widget:RegisterForClicks(...)
+    self.clicks = { ... }
+end
 Widget.RegisterUnitEvent = Widget.RegisterEvent
 
 local function MenuStub()
@@ -142,7 +152,7 @@ function Widget:SetIcon(icon) self.icon = icon end
 
 for _, method in ipairs({
     "SetFrameStrata", "SetMovable", "SetClampedToScreen", "SetClampRectInsets", "RegisterForDrag",
-    "RegisterForClicks", "SetHighlightTexture",
+    "SetHighlightTexture",
     "SetAllPoints", "SetColorTexture", "SetTexCoord", "SetAutoFocus", "ClearFocus",
     "SetWidth", "SetWordWrap", "SetJustifyH", "ClearAllPoints",
     "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
@@ -150,11 +160,26 @@ for _, method in ipairs({
     Widget[method] = function() end
 end
 
-function CreateFrame(kind, _, parent)
+function CreateFrame(kind, _, parent, template)
     local frame = WidgetInstance(parent)
-    frame.kind = kind
+    frame.kind, frame.template = kind, template
+    frame.protected = template == "SecureHandlerStateTemplate" or template == "SecureActionButtonTemplate"
+    frame.attributes = {}
+    assert(not locked or not frame.protected, "戰鬥鎖定時不得建立施法按鈕")
     frames[#frames + 1] = frame
     return frame
+end
+
+local function ApplyVisibilityDrivers()
+    for frame, driver in pairs(visibilityDrivers) do
+        frame.shown = driver == "show" or (driver == "[combat] show; hide" and locked)
+    end
+end
+
+function RegisterStateDriver(frame, state, driver)
+    assert(not locked and frame.protected and state == "visibility")
+    visibilityDrivers[frame] = driver
+    ApplyVisibilityDrivers()
 end
 
 function UnitClass() return "職業", playerClass end
@@ -208,7 +233,10 @@ GameTooltip = {
     Hide = function(self) self.shown, self.owner = false, nil end,
 }
 Enum = { NumericRuleFormatRounding = { Up = 1 } }
-C_Spell = { GetSpellTexture = function(id) return id end }
+C_Spell = {
+    GetSpellTexture = function(id) return id end,
+    GetSpellName = function(id) return ({ [1311649] = "憤怒聖印", [20925] = "神聖之盾" })[id] end,
+}
 C_StringUtil = {
     CreateNumericRuleFormatter = function()
         return {
@@ -265,10 +293,12 @@ local function EnterCombat()
     assert(not locked)
     Fire("PLAYER_REGEN_DISABLED")
     locked = true
+    ApplyVisibilityDrivers()
 end
 
 local function LeaveCombat()
     locked = false
+    ApplyVisibilityDrivers()
     Fire("PLAYER_REGEN_ENABLED")
 end
 
@@ -684,6 +714,36 @@ assert(nativeIcons[20927] == shieldDisplay and nativeIcons[20928] == shieldDispl
     "神聖之盾各等級都應匹配同一個右側原生圖示")
 assert(sealDisplay.anchor.offsetX < 0 and shieldDisplay.anchor.offsetX > 0, "聖印應在左側，神聖之盾應在右側")
 
+local castButtons = {}
+for _, button in ipairs(FindControls("Button")) do
+    if button.template == "SecureActionButtonTemplate" then castButtons[button.offsetX] = button end
+end
+local castSeal = assert(castButtons[sealDisplay.anchor.offsetX])
+local castShield = assert(castButtons[shieldDisplay.anchor.offsetX])
+local castFrame = castSeal.parent
+assert(castFrame == castShield.parent and castFrame.anchor == UIParent, "施法區應獨立於可拖曳的 HUD")
+assert(castSeal.attributes.spell == "憤怒聖印" and castShield.attributes.spell == "神聖之盾")
+for _, button in pairs(castButtons) do
+    assert(button.attributes.type == "spell" and button.mouseEnabled and not button.OnClick)
+    assert(#button.clicks == 2 and button.clicks[1] == "LeftButtonUp" and button.clicks[2] == "LeftButtonDown")
+    assert(IsShown(button), "防護模式應顯示施法按鈕")
+end
+
+SlashCmdList.SEALECHOTW("move")
+assert(not IsShown(castSeal) and not IsShown(castShield), "拖曳時應暫停施法按鈕")
+hud:OnDragStart()
+hud.x, hud.y = 65, -110
+hud:OnDragStop()
+SlashCmdList.SEALECHOTW("move")
+assert(IsShown(castSeal) and castFrame.x == hud.x and castFrame.y == hud.y, "移動後施法區應對準圖示")
+SlashCmdList.SEALECHOTW("move")
+hud:OnDragStart()
+hud.x, hud.y = -40, -30
+EnterCombat()
+assert(IsShown(castSeal) and castFrame.x == hud.x and castFrame.y == hud.y,
+    "拖曳中進戰應回到最後保存的位置並恢復點擊")
+LeaveCombat()
+
 local shieldSpell, shieldExpiration, shieldCharges = 1239570, now + 10, 4
 local function ProtectionAura(button)
     if not button.parent.enabled or not IsShown(button) then return end
@@ -700,8 +760,10 @@ local shownSeal, sealTime = ProtectionAura(sealDisplay)
 assert(shownSeal == 20423 and sealTime == "30秒", "開戰前應顯示已生效的憤怒聖印及倒數")
 SlashCmdList.SEALECHOTW("preview")
 assert(ProtectionAura(sealDisplay) == nil and ProtectionAura(shieldDisplay) == nil, "預覽時應隱藏即時圖示")
+assert(not IsShown(castSeal) and not IsShown(castShield), "預覽圖示不應觸發施法")
 local readsBeforeProtection = auraReads
 EnterCombat()
+assert(IsShown(castSeal) and IsShown(castShield), "進戰退出預覽後應可點擊施法")
 local shownShield, shieldTime, charges = ProtectionAura(shieldDisplay)
 assert(shownShield == 1239570 and shieldTime == "10秒" and charges == "4", "開戰應退出預覽並顯示神聖之盾倒數與次數")
 CastSeal(21084)
@@ -710,17 +772,20 @@ AdvanceTime(now + 2.3)
 shownSeal, sealTime = ProtectionAura(sealDisplay)
 shownShield, shieldTime, charges = ProtectionAura(shieldDisplay)
 assert(shownSeal == 21084 and sealTime == "28秒", "戰鬥中換印時左側應跟著更新")
+assert(castSeal.attributes.spell == "憤怒聖印", "即時增益變動不得改寫左側的施法綁定")
 assert(shownShield == 1239570 and shieldTime == "8秒" and charges == "1", "神聖之盾應持續顯示最後一次")
 shieldSpell = nil
 assert(ProtectionAura(shieldDisplay) == nil and ProtectionAura(sealDisplay) == 21084, "用完次數只應收起神聖之盾")
 AdvanceTime(activeExpiration)
 assert(ProtectionAura(sealDisplay) == nil and auraReads == readsBeforeProtection, "聖印到期應收起，防護模式無需讀取受限增益")
+assert(IsShown(castSeal) and IsShown(castShield), "增益消失後應維持可補印及補盾")
 
 talentConfig = 1
 Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
 assert(sealDisplay.parent.enabled and not IsShown(liveCommandIcon), "戰鬥中應延後套用配置切換")
 LeaveCombat()
 assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA") and not hud.shown, "離戰後應恢復懲戒模式")
+assert(not IsShown(castSeal) and not IsShown(castShield), "懲戒模式應停用防護施法按鈕")
 EnterCombat()
 assert(IsShown(liveCommandIcon) and IsShown(openerPrompt), "從防護切回懲戒後應正常提示補命令")
 LeaveCombat()
@@ -734,4 +799,4 @@ staged = false
 Fire("TRAIT_CONFIG_UPDATED")
 assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA"), "洗掉神聖之盾後應恢復解印之怒提示")
 
-print("PASS: 防護模式啟用及切換、聖印倒數、神聖之盾倒數與次數")
+print("PASS: 防護模式啟用及切換、聖印倒數、神聖之盾倒數與次數、點擊施法")

@@ -14,11 +14,13 @@ local righteousness = {
     ranks = { 20154, 21084, 20287, 20288, 20289, 20290, 20291, 20292, 20293 },
     fallbackIcon = "Interface\\Icons\\Ability_ThunderBolt",
 }
+local protectionSeal = { spellID = 1311649, x = -45, label = "施放憤怒聖印" }
+local protectionShield = { spellID = addon.holyShieldSpellID, x = 45, label = "施放神聖之盾" }
 local seals = { command, righteousness }
 local sealBySpell = { [20420] = false }
 local protectionSealIDs = { [407798] = true } -- 殉難聖印
 for _, spellID in ipairs({
-    1311649, 1311656, 20163, 20419, 20421, 20422, 20423, -- 憤怒
+    protectionSeal.spellID, 1311656, 20163, 20419, 20421, 20422, 20423, -- 憤怒
     20164, -- 公正
     20165, 20347, 20348, 20349, -- 光明
     20166, 20356, 20357, -- 智慧
@@ -41,6 +43,7 @@ local bars = {
     "MultiBar6Button", "MultiBar7Button",
 }
 local iconSize = 44
+local hudWidth, hudHeight = 180, 78
 local maxEchoStacks = 3
 local commandPromptHeight, commandPromptGap = 18, 6
 local outlineTexture = "Interface\\AddOns\\" .. addonName .. "\\Media\\HighlightFrame"
@@ -72,6 +75,7 @@ local commandCues = {}
 local auraDisplays = { retribution = {}, protection = {} }
 local hud, moveBackground, commandPrompt
 local protectionLive, protectionSample, CreateProtectionSample
+local protectionClickFrame, protectionClickVisibility
 
 local function PositionHighlight(region, parent, style)
     region:ClearAllPoints()
@@ -225,8 +229,21 @@ local function QueueBindings()
     end)
 end
 
+local function UpdateProtectionClickVisibility()
+    if not protectionClickFrame or inCombat or InCombatLockdown() then return end
+    local visibility = "hide"
+    if mode == "protection" then
+        visibility = (moving or preview) and "[combat] show; hide" or "show"
+    end
+    if visibility ~= protectionClickVisibility then
+        RegisterStateDriver(protectionClickFrame, "visibility", visibility)
+        protectionClickVisibility = visibility
+    end
+end
+
 local function Render()
     if not hud then return end
+    UpdateProtectionClickVisibility()
     hud:SetShown(mode == "protection" or (mode == "retribution" and not not (moving or preview or inCombat)))
     if mode == "protection" then
         local showSample = moving or preview == "protection"
@@ -465,24 +482,56 @@ local function InitializeRetributionDisplays()
     return nativeReady.retribution
 end
 
-local function CreateProtectionSlot(parent, x)
+local function PositionProtectionIcon(frame, parent, spell)
+    frame:SetSize(iconSize, iconSize)
+    frame:SetPoint("TOP", parent, "TOP", spell.x, -3)
+end
+
+local function CreateProtectionSlot(parent, spell)
     local slot = CreateFrame("Frame", nil, parent)
-    slot:SetSize(iconSize, iconSize)
-    slot:SetPoint("TOP", parent, "TOP", x, -3)
+    PositionProtectionIcon(slot, parent, spell)
+    CreateIconTexture(slot):SetTexture(C_Spell.GetSpellTexture(spell.spellID))
+    local label = slot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetPoint("TOP", slot, "BOTTOM", 0, -4)
+    label:SetText(spell.label)
     return slot
 end
 
 CreateProtectionSample = function(parent)
     local sample = CreateFrame("Frame", nil, parent)
     sample:SetAllPoints()
-    local seal = CreateProtectionSlot(sample, -45)
-    local shield = CreateProtectionSlot(sample, 45)
-    CreateIconTexture(seal):SetTexture(C_Spell.GetSpellTexture(1311649))
-    CreateIconTexture(shield):SetTexture(C_Spell.GetSpellTexture(addon.holyShieldSpellID))
+    local seal = CreateProtectionSlot(sample, protectionSeal)
+    local shield = CreateProtectionSlot(sample, protectionShield)
     CreateDurationLabel(seal):SetText("18秒")
     CreateDurationLabel(shield):SetText("8秒")
     CreateStackLabel(shield):SetText("4")
     return sample
+end
+
+local function PositionHUDFrame(frame)
+    frame:ClearAllPoints()
+    frame:SetPoint("CENTER", UIParent, "CENTER", settings.x or 0, settings.y or -136)
+end
+
+local function CreateProtectionClickFrame()
+    -- 施法按鈕獨立定位，避免戰鬥中切換增益或預覽時改動受保護框架。
+    local frame = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
+    frame:SetSize(hudWidth, hudHeight)
+    frame:SetFrameStrata("HIGH")
+    frame:SetClampedToScreen(true)
+    frame:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
+    PositionHUDFrame(frame)
+    frame:Hide()
+    for _, spell in ipairs({ protectionSeal, protectionShield }) do
+        local button = CreateFrame("Button", nil, frame, "SecureActionButtonTemplate")
+        PositionProtectionIcon(button, frame, spell)
+        button:EnableMouse(true)
+        button:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+        button:SetAttribute("type", "spell")
+        button:SetAttribute("spell", C_Spell.GetSpellName(spell.spellID) or spell.spellID)
+        button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    end
+    return frame
 end
 
 local function InitializeProtectionDisplays()
@@ -497,11 +546,12 @@ local function InitializeProtectionDisplays()
                 button:SetIcon(CreateIconTexture(button))
                 button:SetDurationText(CreateDurationLabel(button), { textFormatter = durationFormatter })
             end
-            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, -45), protectionSealIDs, InitializeIcon)
-            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, 45), holyShieldIDs, function(button)
+            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, protectionSeal), protectionSealIDs, InitializeIcon)
+            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, protectionShield), holyShieldIDs, function(button)
                 InitializeIcon(button)
                 button:SetApplicationCount(CreateStackLabel(button), { formatter = countFormatter })
             end)
+            protectionClickFrame = CreateProtectionClickFrame()
         end)
         nativeReady.protection, nativeFailed.protection = ok, not ok
         if not ok then print("聖印回音提示：防護增益顯示初始化失敗。", failure) end
@@ -510,12 +560,18 @@ local function InitializeProtectionDisplays()
 end
 
 local function RestorePosition()
-    hud:ClearAllPoints()
-    hud:SetPoint("CENTER", UIParent, "CENTER", settings.x or 0, settings.y or -136)
+    PositionHUDFrame(hud)
+    if protectionClickFrame and not inCombat and not InCombatLockdown() then
+        PositionHUDFrame(protectionClickFrame)
+    end
 end
 
 local function SavePosition()
     hud:StopMovingOrSizing()
+    if mode == "protection" and (inCombat or InCombatLockdown()) then
+        RestorePosition()
+        return
+    end
     local x, y = hud:GetCenter()
     local centerX, centerY = UIParent:GetCenter()
     if x and y and centerX and centerY then
@@ -586,7 +642,7 @@ end
 local function CreateHUD()
     if hud then return end
     hud = CreateFrame("Frame", nil, UIParent)
-    hud:SetSize(180, 78)
+    hud:SetSize(hudWidth, hudHeight)
     hud:SetFrameStrata("MEDIUM")
     hud:SetMovable(true)
     hud:SetClampedToScreen(true)
@@ -623,6 +679,7 @@ SlashCmdList.SEALECHOTW = function(message)
     end
     if operation == "preview" then
         if mode == "protection" then
+            if inCombat or InCombatLockdown() then return end
             if preview then preview = nil else preview = "protection" end
         elseif preview == nil then
             preview = righteousness
