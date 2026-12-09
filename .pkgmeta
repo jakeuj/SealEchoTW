@@ -1,5 +1,6 @@
 package-as: SealEchoTW
 ignore:
+  - AGENTS.md
   - tests
   - docs
 enable-nolib-creation: no

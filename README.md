@@ -45,18 +45,26 @@
 
 ## 測試
 
-從 repo 根目錄執行 `lua tests/combat.test.lua`。測試涵蓋天賦切換、聖印倒數、神聖之盾剩餘次數、防護施法按鈕和懲戒回切提示。
+從 repo 根目錄用 Lua 5.1 執行 `lua5.1 tests/combat.test.lua`。測試涵蓋天賦切換、聖印倒數、神聖之盾剩餘次數、防護施法按鈕和懲戒回切提示。另跑 `lua5.1 tests/combat.test.lua SealEchoTW.lua saved-minimap` 驗證讀回已儲存的小地圖位置與隱藏狀態。若本機的 Lua 5.1 命令為 `lua`，可直接替換命令名稱。
 
 ## 發布新版本
 
-更新 `SealEchoTW.toc` 的版本號並推送變更後，將同版本的 Git tag 推到 `origin`，讓 CurseForge 打包。以下指令以 `1.0.3` 為例。
+Seal Echo TW 的 CurseForge Project ID 為 `1853616`，由 CurseForge 原生打包。先依全域 `curseforge-publish` 核對專案、封裝設定和驗收方式。跑完測試後，更新 `SealEchoTW.toc` 的版本號並推送變更，再從該提交建立同版本 Git tag，並推到 `origin`。 [CurseForge 專案](https://www.curseforge.com/wow/addons/seal-echo-tw) · [原生自動打包](https://support.curseforge.com/support/solutions/articles/9000197281-automatic-packaging)
 
 ```sh
-git tag -a 1.0.3 -m "SealEchoTW 1.0.3"
-git push origin 1.0.3
+version=$(awk '/^## Version:/ { print $3; exit }' SealEchoTW.toc)
+test -n "$version" &&
+  git tag -a "$version" -m "SealEchoTW $version" &&
+  git push origin "refs/tags/$version"
 ```
 
-一般分支推送可先更新原始碼。正式版的 tag 請使用 `1.0.3` 這類版本號。`.pkgmeta` 會將插件包在 `SealEchoTW` 資料夾並排除測試檔。
+正式版的 tag 使用 `1.0.3` 這類版號。`.pkgmeta` 將插件包在 `SealEchoTW` 資料夾，排除測試、網站與 agent 維護文件。打包後核對 ZIP 與 tag 的版號、載入順序和素材，並在 Authors 確認檔案狀態。以下是先前驗收當時的紀錄。
+
+| 版本 | 打包驗收 |
+| --- | --- |
+| `1.0.2-alpha.packaging.1` | GitHub webhook 回傳 HTTP 200，產生 Forever 1.60.1 Alpha ZIP，檔案進入 `Under Review`。 [Builds](https://authors-old.curseforge.com/dashboard/builds/396484) · [Files](https://authors.curseforge.com/#/projects/1853616/files/10064008) |
+| `1.0.8` | Release ZIP 包含 `Minimap.lua`，載入順序與 tag 一致，檔案由 `Processing` 轉為 `Under Review`。 [Builds](https://authors-old.curseforge.com/dashboard/builds/396673) · [Files](https://authors.curseforge.com/#/projects/1853616/files/10069333) |
+| `1.0.9` | Release ZIP 的 `.toc` 先載入主程式，再載入 `Talent.lua`、`Settings.lua`、`Minimap.lua`。打包 `Completed` 時，Files 為 `Processing`。 [Builds](https://authors-old.curseforge.com/dashboard/builds/396682) · [Files](https://authors.curseforge.com/#/projects/1853616/files/10069977) |
 
 ## 授權
 
