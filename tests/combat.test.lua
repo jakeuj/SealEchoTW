@@ -1,4 +1,8 @@
 local frames, nativeCues, nativeCounts, nativeDurations = {}, {}, {}, {}
+local dots, swipes, bright, sealBars = {}, {}, {}, {}
+local sequenceIndex, boundKey, lastQuery = 1, nil, nil
+local bindingAction = "CLICK SealEchoTWRotationButton:LeftButton"
+local weaponID, weaponText, weaponHaste, weaponSpeed, gearReads = 42, "速度 3.40", 20, 2.5, 0
 local nativeIcons, shieldRanks = {}, { [1] = 0, [2] = 0 }
 local locked, activeSpell, activeExpiration = false, nil, nil
 local visibilityDrivers = {}
@@ -29,6 +33,7 @@ function Widget:IsVisible()
     return self.shown and (not self.parent or self.parent:IsVisible())
 end
 function Widget:SetAlpha(alpha) self.alpha = alpha end
+function Widget:SetScale(scale) self.scale = scale end
 function Widget:SetScript(event, callback) self[event] = callback end
 function Widget:GetScript(event) return self[event] end
 function Widget:HookScript(event, callback)
@@ -54,6 +59,15 @@ function Widget:GetEffectiveScale() return self.scale or 1 end
 function Widget:SetChecked(checked) self.checked = checked end
 function Widget:GetChecked() return self.checked end
 function Widget:SetEnabled(enabled) self.enabled = enabled end
+function Widget:SetMinMaxValues(a, b) self.range = { a, b } end
+function Widget:SetValue(v) self.value = v end
+function Widget:SetStatusBarColor(...) self.barColor = { ... } end
+function Widget:SetSwipeColor(...) self.swipeColor = { ... } end
+function Widget:SetDrawSwipe(v) self.drawSwipe = v end
+function Widget:SetDrawBling(v) self.bling = v end
+function Widget:SetDrawEdge(v) self.edge = v end
+function Widget:SetHideCountdownNumbers(v) self.hideNumbers = v end
+function Widget:SetCooldown(start, length) self.start, self.length = start, length end
 function Widget:EnableMouse(enabled) self.mouseEnabled = enabled end
 function Widget:SetPoint(point, anchor, relativePoint, x, y)
     assert(not locked or not self.protected, "戰鬥鎖定時不得移動施法按鈕")
@@ -115,6 +129,8 @@ function Widget:CreateTexture()
     return texture
 end
 Widget.CreateFontString = Widget.CreateTexture
+Widget.CreateMaskTexture = Widget.CreateTexture
+function Widget:AddMaskTexture(mask) self.mask = mask end
 
 function Widget:SetStatusBarTexture(path)
     self.barTexture = self:CreateTexture()
@@ -128,7 +144,19 @@ function Widget:AddAuraSlot(_, _, options)
     local spell = next(candidates)
     local button = WidgetInstance(self)
     options.initializeFrame(button)
-    if button.stackRange then
+    if button.cooldown then swipes[spell] = button.cooldown end
+    if button.timerBar then
+        for id in pairs(candidates) do
+            sealBars[id] = sealBars[id] or {}
+            table.insert(sealBars[id], button.timerBar)
+        end
+    elseif button.stackRange and button.stackBar.width == 5 then
+        dots[spell] = dots[spell] or {}
+        table.insert(dots[spell], button)
+    elseif button.stackRange and type(button.highlight.texture) == "number" then
+        bright[spell] = bright[spell] or {}
+        table.insert(bright[spell], button)
+    elseif button.stackRange then
         nativeCues[spell] = nativeCues[spell] or {}
         table.insert(nativeCues[spell], button)
     elseif button.icon then
@@ -143,9 +171,15 @@ function Widget:AddAuraSlot(_, _, options)
 end
 
 function Widget:SetApplicationBar(bar, options)
+    self.stackBar = bar
     self.stackRange = options
     self.highlight = bar:GetStatusBarTexture()
 end
+function Widget:SetDurationBar(bar, options)
+    assert(options.direction == Enum.StatusBarTimerDirection.RemainingTime)
+    self.timerBar = bar
+end
+function Widget:SetDurationCooldown(swipe) self.cooldown = swipe end
 function Widget:SetApplicationCount(_, options) self.formatter = options.formatter end
 function Widget:SetDurationText(_, options) self.durationFormatter = options.textFormatter end
 function Widget:SetIcon(icon) self.icon = icon end
@@ -160,8 +194,9 @@ for _, method in ipairs({
     Widget[method] = function() end
 end
 
-function CreateFrame(kind, _, parent, template)
+function CreateFrame(kind, name, parent, template)
     local frame = WidgetInstance(parent)
+    if name then _G[name] = frame end
     frame.kind, frame.template = kind, template
     frame.protected = template == "SecureHandlerStateTemplate" or template == "SecureActionButtonTemplate"
     frame.attributes = {}
@@ -190,7 +225,26 @@ function GetActionInfo(slot)
     actionReads = actionReads + 1
     return "spell", slot == 1 and 20375 or 21084
 end
-function GetBindingKey(action) return action == "ACTIONBUTTON1" and "2" or "4" end
+function GetBindingKey(action)
+    if action == bindingAction then return boundKey end
+    return action == "ACTIONBUTTON1" and "2" or "4"
+end
+strlower = string.lower
+function QueryCastSequence(text)
+    lastQuery = text
+    local first, second = text:match("^reset=combat ([^,]+), (.+)$")
+    assert(first and second)
+    return sequenceIndex, nil, sequenceIndex == 1 and first or second
+end
+WEAPON_SPEED = "速度"
+function GetInventoryItemID(unit, slot)
+    assert(not locked and unit == "player" and slot == 16)
+    gearReads = gearReads + 1
+    return weaponID
+end
+function UnitAttackSpeed() return weaponSpeed end
+function GetMeleeHaste() return weaponHaste end
+C_TooltipInfo = { GetInventoryItem = function() return { lines = { { rightText = weaponText } } } end }
 function GetBindingText(key) return key end
 function GetCursorPosition() return cursorX, cursorY end
 C_ClassTalents = { GetActiveConfigID = function() return talentConfig end }
@@ -232,10 +286,15 @@ GameTooltip = {
     Show = function(self) self.shown = true end,
     Hide = function(self) self.shown, self.owner = false, nil end,
 }
-Enum = { NumericRuleFormatRounding = { Up = 1 } }
+Enum = { NumericRuleFormatRounding = { Up = 1 }, StatusBarTimerDirection = { RemainingTime = 1 } }
 C_Spell = {
     GetSpellTexture = function(id) return id end,
-    GetSpellName = function(id) return ({ [1311649] = "憤怒聖印", [20925] = "神聖之盾" })[id] end,
+    GetSpellName = function(id)
+        return ({
+            [20375] = "命令聖印", [20154] = "正義聖印",
+            [1311649] = "憤怒聖印", [20925] = "神聖之盾",
+        })[id]
+    end,
 }
 C_StringUtil = {
     CreateNumericRuleFormatter = function()
@@ -298,6 +357,7 @@ end
 
 local function LeaveCombat()
     locked = false
+    sequenceIndex = 1
     ApplyVisibilityDrivers()
     Fire("PLAYER_REGEN_ENABLED")
 end
@@ -339,8 +399,8 @@ end
 
 local function CueIcon(spell)
     local icon = nativeCues[spell][1]
-    while not icon.textures or not icon.textures[3] do icon = icon.parent end
-    return icon
+    while not icon.anchor or not icon.scale do icon = icon.parent end
+    return icon.anchor
 end
 
 local function CommandPrompt(icon)
@@ -382,6 +442,20 @@ local function FindControls(kind, text, parent)
     return controls
 end
 
+local function CastButtons()
+    local buttons = {}
+    for _, button in ipairs(FindControls("Button")) do
+        if button.template == "SecureActionButtonTemplate" then
+            assert(not buttons[button.offsetX], "同一格不應疊加多個施法按鈕")
+            buttons[button.offsetX] = button
+            assert((button == SealEchoTWRotationButton or button.attributes.type == "spell")
+                and button.mouseEnabled and not button.OnClick)
+            assert(#button.clicks == 2 and button.clicks[1] == "LeftButtonUp" and button.clicks[2] == "LeftButtonDown")
+        end
+    end
+    return buttons
+end
+
 local source = arg[1] or "SealEchoTW.lua"
 local folder = source:match("^(.*[/\\])") or ""
 local function LoadAddon(class)
@@ -413,7 +487,10 @@ assert(addon.ReadTalent() == true, "舊客戶端缺少天賦樹 API 時應能沿
 C_Traits = traits
 SealEchoTWSettings = { command = "Q", righteousness = "ALT+Q", x = 120, y = -200 }
 local savedMinimap = arg[2] == "saved-minimap"
-if savedMinimap then SealEchoTWSettings.minimap = { angle = 180, hidden = true } end
+if savedMinimap then
+    SealEchoTWSettings.minimap = { angle = 180, hidden = true }
+    SealEchoTWSettings.retributionLayout = "dual"
+end
 ActionButton1 = { action = 1, bindingAction = "ACTIONBUTTON1" }
 ActionButton2 = { action = 2, bindingAction = "ACTIONBUTTON2" }
 Fire("PLAYER_LOGIN")
@@ -422,7 +499,8 @@ assert(not IsListening("UNIT_AURA") and #FindControls("AuraContainer") == 0 and 
     "天賦尚未讀取時應只登記設定與天賦監聽")
 SlashCmdList.SEALECHOTW("settings")
 assert(settingsPanel:IsVisible() and not FindControls("Button", "預覽補命令", settingsPanel)[1].enabled)
-assert(#FindControls("Frame", nil, FindControls("Frame", nil, settingsPanel)[1]) == 0, "停用時不必建範例圖示")
+local dualOptions, singleOptions, sample = unpack(FindControls("Frame", nil, settingsPanel))
+assert(#FindControls("Frame", nil, sample) == 0, "停用時不必建範例圖示")
 talentConfig = 1
 Fire("SPELLS_CHANGED")
 SlashCmdList.SEALECHOTW("key command TEMP")
@@ -459,14 +537,167 @@ else
     minimapButton:OnClick("LeftButton")
 end
 assert(openedCategory == 7 and settingsPanel:IsVisible(), "小地圖與斜線指令應開啟同一個設定頁")
-local stackMenu, styleMenu = unpack(FindControls("DropdownButton", nil, settingsPanel))
+local layoutMenu, stackMenu, styleMenu = unpack(FindControls("DropdownButton", nil, settingsPanel))
 assert(stackMenu.selection == "1 層" and styleMenu.selection == "亮青外框", "舊版設定應顯示預設門檻與樣式")
 assert(styleMenu.options["桃紅外框"] and styleMenu.options["亮白提示條"] and styleMenu.options["金色光暈"])
-local commandInput, righteousnessInput = unpack(FindControls("EditBox", nil, settingsPanel))
+local commandInput, righteousnessInput = unpack(FindControls("EditBox", nil, dualOptions))
 assert(commandInput:GetText() == "Q" and righteousnessInput:GetText() == "ALT+Q", "應載入舊的鍵位文字")
+local function CheckSingleLayout()
+    local rotation = assert(SealEchoTWRotationButton)
+    local macro = "/castsequence [combat] reset=combat 命令聖印, 正義聖印"
+    local reversed = "/castsequence [combat] reset=combat 正義聖印, 命令聖印"
+    local function Advice()
+        for _, label in ipairs(settingsPanel.textures) do
+            if label:GetText():find("主手") then return label:GetText() end
+        end
+        error("設定缺少武器速度")
+    end
+    local xml = assert(io.open(folder .. "Bindings.xml"))
+    assert(xml:read("*a"):find('name="' .. bindingAction .. '"', 1, true))
+    xml:close()
+    assert(_G["BINDING_NAME_" .. bindingAction] == "懲戒一鍵切印" and BINDING_HEADER_SEALECHOTW)
+    if savedMinimap then
+        assert(layoutMenu.selection == "雙格切印" and not rotation.attributes.type)
+        layoutMenu.options["一鍵切印"].select()
+    else
+        assert(SealEchoTWSettings.retributionLayout == "single" and actionReads == 0, "升級預設單鍵，不依賴快捷列")
+    end
+    assert(layoutMenu.selection == "一鍵切印" and singleOptions.shown and not dualOptions.shown)
+    assert(Advice():find("3.4") and Advice():find("命令 3 → 正義 1"))
+    for _, case in ipairs({ {"2,50", "正義 3 → 憤怒 1"}, {"2.60", "正義 2 → 命令 1"},
+        {"3.20", "正義 2 → 命令 1"}, {"3.30", "命令 3 → 正義 1"} }) do
+        weaponText = "速度 " .. case[1]
+        Fire("PLAYER_EQUIPMENT_CHANGED", 16)
+        assert(Advice():find(case[2], 1, true))
+    end
+    weaponText = nil
+    Fire("PLAYER_EQUIPMENT_CHANGED", 16)
+    assert(Advice():find("約 3.0") and Advice():find("正義 2 → 命令 1"), "無提示資料時扣除加速影響")
+    weaponID = nil
+    Fire("PLAYER_EQUIPMENT_CHANGED", 16)
+    assert(Advice():find("無法") and SealEchoTWSettings.righteousnessStacks == 1)
+    weaponID, weaponText = 42, "速度 3.40"
+    AdvanceTime(now + 0.5)
+    assert(Advice():find("命令 3 → 正義 1"))
+    assert(rotation.attributes.type == "macro" and rotation.attributes.macrotext == macro and not IsShown(rotation))
+    local buttons = CastButtons()
+    local left, right = assert(buttons[-23]), assert(buttons[23])
+    assert(buttons[0] == rotation and left.attributes.spell == "命令聖印" and right.attributes.spell == "正義聖印")
+    assert(rotation.width == 44 and left.width == 30 and right.width == 30 and left.offsetY == right.offsetY)
+    local main = CueIcon(1311704)
+    local singleHUD = main.parent.parent
+    local centerIcon, centerGlow, key = main.textures[2], main.textures[3], main.textures[4]
+    assert(key:GetText() == "" and not IsShown(main), "手動填寫的雙格鍵位不可誤當實際綁鍵")
+    boundKey = "Q"
+    Fire("UPDATE_BINDINGS")
+    AdvanceTime(now)
+    assert(key:GetText() == "Q")
+    for _, spell in ipairs({1311703, 1311704}) do
+        local swipe = swipes[spell]
+        assert(swipe.drawSwipe and swipe.hideNumbers and not swipe.edge and not swipe.bling and swipe.swipeColor[4] == 0.5)
+        assert(not swipe.mouseEnabled and #dots[spell] == 3)
+        for i, dot in ipairs(dots[spell]) do
+            assert(dot.stackRange.minApplications == i - 1 and dot.stackRange.maxApplications == i)
+            assert(dot.highlight.mask and dot.stackBar.width == 5)
+        end
+    end
+    local function IsBright(spell)
+        for _, button in ipairs(bright[spell]) do
+            if IsShown(button) and (echoStacks[spell] or 0) >= button.stackRange.maxApplications then
+                assert(button.highlight.texture == centerIcon.texture)
+                return true
+            end
+        end
+        return false
+    end
+    local function Succeed(id, index)
+        CastSeal(id)
+        sequenceIndex = index -- 遊戲在插件之後才處理 SUCCEEDED
+        AdvanceTime(now)
+    end
+    FindControls("Button", "預覽手動修正", settingsPanel)[1]:OnClick()
+    SlashCmdList.SEALECHOTW("preview")
+    assert(singleHUD.shown and not IsShown(rotation) and not IsShown(main), "預覽不可點擊")
+    local reads = auraReads
+    EnterCombat()
+    assert(IsShown(rotation) and IsShown(left) and IsShown(right) and IsShown(main))
+    assert(rotation.offsetY == main.offsetY and rotation.parent.height == singleHUD.height)
+    assert(IsShown(centerGlow) and centerIcon.texture == 20375 and key:GetText() == "Q")
+    assert(not layoutMenu.enabled and lastQuery == "reset=combat 命令聖印, 正義聖印")
+    layoutMenu.options["雙格切印"].select()
+    assert(SealEchoTWSettings.retributionLayout == "single")
+    Fire("UNIT_SPELLCAST_FAILED", "player", "cast", 20375)
+    Fire("UNIT_SPELLCAST_INTERRUPTED", "player", "cast", 20375)
+    AdvanceTime(now)
+    assert(IsShown(centerGlow) and centerIcon.texture == 20375, "失敗或中斷不推進")
+    Succeed(20375, 2)
+    assert(centerIcon.texture == 20154 and not IsShown(centerGlow) and main == CueIcon(1311703))
+    echoStacks[1311703] = 2
+    assert(not ActiveNativeHighlight(1311703) and not IsBright(1311703))
+    echoStacks[1311703] = 3
+    assert(ActiveNativeHighlight(1311703) and IsBright(1311703))
+    Fire("PLAYER_TARGET_CHANGED")
+    assert(centerIcon.texture == 20154 and rotation.attributes.macrotext == macro)
+    Succeed(21084, 1)
+    assert(centerIcon.texture == 20375 and not IsBright(1311704) and not IsShown(centerGlow))
+    echoStacks[1311703], echoStacks[1311704] = nil, 1
+    assert(ActiveNativeHighlight(1311704) and IsBright(1311704))
+    SlashCmdList.SEALECHOTW("stacks 2")
+    assert(not ActiveNativeHighlight(1311704) and not IsBright(1311704))
+    echoStacks[1311704] = 2
+    assert(ActiveNativeHighlight(1311704) and IsBright(1311704))
+    Succeed(20375, 1)
+    echoStacks[1311704], echoStacks[1311703] = nil, 3
+    assert(CueIcon(1311703).offsetX == right.offsetX and ActiveNativeHighlight(1311703) and not IsBright(1311703))
+    assert(centerIcon.texture == 20375 and not IsShown(centerGlow), "錯序應提示右下修正，不得誤亮中央")
+    Succeed(20293, 1)
+    echoStacks[1311704], echoStacks[1311703] = 2, nil
+    assert(main == CueIcon(1311704) and IsBright(1311704), "手動補印後可接回中央")
+    local queries = QueryCastSequence
+    QueryCastSequence = nil
+    Succeed(20375, 2)
+    assert(CueIcon(1311703).offsetX == right.offsetX and key:GetText() == "" and not IsShown(centerGlow))
+    QueryCastSequence = queries
+    assert(auraReads == reads, "單鍵模式戰鬥中不可掃增益")
+    local gear = gearReads
+    Fire("PLAYER_EQUIPMENT_CHANGED", 16)
+    assert(gearReads == gear)
+    LeaveCombat()
+    assert(gearReads > gear and rotation.attributes.macrotext == reversed and not IsShown(rotation))
+    activeSpell, echoStacks[1311704], echoStacks[1311703] = nil, nil, 3
+    Fire("UNIT_AURA", "player")
+    assert(rotation.attributes.macrotext == reversed, "帶滿命令回音開場應先正義")
+    echoStacks[1311703] = nil
+    Fire("UNIT_AURA", "player")
+    assert(rotation.attributes.macrotext == macro)
+    SlashCmdList.SEALECHOTW("stacks 1")
+    layoutMenu.options["雙格切印"].select()
+    assert(layoutMenu.selection == "雙格切印" and dualOptions.shown and not singleOptions.shown)
+    assert(not rotation.attributes.type and not rotation.attributes.macrotext and not IsShown(rotation))
+    assert(not swipes[1311703].parent.parent.enabled, "雙格模式不執行單鍵的原生監控")
+    print("PASS: 單鍵與滑鼠、切印順序與修正、遮罩、圓點、武器速度、切換版面")
+end
+CheckSingleLayout()
 local hud = CueIcon(1311704).parent.parent
 assert(hud.x == 120 and hud.y == -200, "應載入舊的 HUD 位置")
-local sample = FindControls("Frame", nil, settingsPanel)[1]
+local liveCommandIcon, liveRighteousnessIcon = CueIcon(1311704), CueIcon(1311703)
+local castButtons = CastButtons()
+local castLeft = assert(castButtons[liveCommandIcon.parent.offsetX], "左格缺少命令聖印施法按鈕")
+local castRight = assert(castButtons[liveRighteousnessIcon.parent.offsetX], "右格缺少正義聖印施法按鈕")
+local castFrame = castLeft.parent
+assert(castFrame == castRight.parent and castFrame.anchor == UIParent, "施法區應獨立於可拖曳的 HUD")
+local function CheckRetributionButtons(visible)
+    assert(castLeft.attributes.spell == "命令聖印" and castRight.attributes.spell == "正義聖印")
+    assert(IsShown(castLeft) == visible and IsShown(castRight) == visible, "兩格只應在懲戒實戰 HUD 顯示時接受點擊")
+    if visible then
+        assert(castFrame.x == hud.x and castFrame.y == hud.y, "施法區應跟著 HUD 定位")
+        for button, icon in pairs({ [castLeft] = liveCommandIcon, [castRight] = liveRighteousnessIcon }) do
+            assert(button.offsetY == icon.offsetY and button.width == icon.width and button.height == icon.height)
+            assert(button.attributes.spell == C_Spell.GetSpellName(icon.textures[2].texture), "主圖應對應點擊施放的技能")
+        end
+    end
+end
+CheckRetributionButtons(false)
 local sampleCommand, sampleRighteousness = unpack(FindControls("Frame", nil, sample))
 assert(sampleCommand.anchor == sample and sampleRighteousness.anchor == sample, "範例圖示應定位在頁內預覽區")
 local commandPreviewIcon = FindControls("Frame", nil, sampleCommand)[1]
@@ -479,13 +710,18 @@ assert(IsShown(previewPrompt) and not IsShown(commandGlow) and not IsShown(right
 FindControls("Button", "預覽切回命令", settingsPanel)[1]:OnClick()
 assert(IsShown(commandGlow) and not IsShown(righteousnessGlow) and not IsShown(previewPrompt) and not hud.shown,
     "回切預覽應顯示高亮並維持戰鬥 HUD 隱藏")
+SlashCmdList.SEALECHOTW("preview")
+assert(hud.shown)
+CheckRetributionButtons(false)
 EnterCombat()
-local liveCommandIcon = CueIcon(1311704)
+CheckRetributionButtons(true)
 local openerPrompt = CommandPrompt(liveCommandIcon)
 assert(openerPrompt.anchor == liveCommandIcon and openerPrompt.point == "BOTTOM" and openerPrompt.relativePoint == "TOP",
     "補印小牌應顯示在命令圖示上方")
 assert(IsShown(openerPrompt) and not IsShown(liveCommandIcon.textures[3]) and not ActiveNativeHighlight(1311704),
     "開戰未掛聖印時應顯示補印小牌")
+SlashCmdList.SEALECHOTW("preview")
+assert(IsShown(openerPrompt), "戰鬥中不可將可施法的 HUD 切成預覽")
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == nil, "沒有回音的圖示應留白")
 assert(DisplayedDuration(20375) == nil and DisplayedDuration(21084) == nil, "沒有聖印時應隱藏倒數")
 CastSeal(20375)
@@ -503,8 +739,10 @@ assert(DisplayedDuration(20375) == nil and DisplayedDuration(21084) == "30秒", 
 echoStacks[1311703], echoStacks[1311704] = nil, 1
 assert(ActiveNativeHighlight(1311704) and not IsShown(openerPrompt), "正義回音達標時只應高亮命令圖示")
 assert(DisplayedStacks(1311703) == nil and DisplayedStacks(1311704) == "1", "回切後應顯示正義第一層")
+CheckRetributionButtons(true)
 LeaveCombat()
 assert(not hud.shown, "脫戰時應隱藏提示")
+CheckRetributionButtons(false)
 EnterCombat()
 assert(hud.shown, "下一場開打後，應立即重新顯示兩個聖印圖示")
 assert(IsCueLit(1311704), "尚未到期的正義回音應立即顯示回切提示")
@@ -605,8 +843,8 @@ assert(DisplayedDuration(21084) == "1秒", "最後一秒應可讀取")
 AdvanceTime(158.25)
 assert(DisplayedDuration(21084) == nil, "聖印到期時應隱藏倒數")
 
-local autoCommand, autoRighteousness = unpack(FindControls("Button", "恢復自動偵測", settingsPanel))
-local applyCommand = FindControls("Button", "套用", settingsPanel)[1]
+local autoCommand, autoRighteousness = unpack(FindControls("Button", "恢復自動偵測", dualOptions))
+local applyCommand = FindControls("Button", "套用", dualOptions)[1]
 commandInput:SetText("  |ALT+2  ")
 applyCommand:OnClick()
 assert(SealEchoTWSettings.command == "ALT+2" and commandInput:GetText() == "ALT+2", "套用應儲存純文字鍵位")
@@ -627,17 +865,23 @@ assert(move.enabled and reset.enabled)
 move:OnClick()
 local finish = FindControls("Button", "完成並返回設定")[1]
 assert(hud.shown and hud.mouseEnabled and finish.shown and not settingsPanel:IsVisible())
+CheckRetributionButtons(false)
 hud:OnDragStart()
 hud.x, hud.y = 60, -80
 hud:OnDragStop()
 finish:OnClick()
 assert(not hud.shown and not hud.mouseEnabled and not finish.shown and settingsPanel:IsVisible())
 assert(SealEchoTWSettings.x == 60 and SealEchoTWSettings.y == -80, "拖曳結束應儲存位置")
+assert(castFrame.x == hud.x and castFrame.y == hud.y, "儲存位置後施法區應對準圖示")
 reset:OnClick()
 assert(SealEchoTWSettings.x == nil and SealEchoTWSettings.y == nil and hud.x == 0 and hud.y == -136)
 move:OnClick()
+hud:OnDragStart()
+hud.x, hud.y = 90, -90
 EnterCombat()
 assert(not hud.mouseEnabled and not finish.shown and not settingsPanel:IsVisible(), "進戰應退出拖曳")
+assert(hud.x == 0 and hud.y == -136, "拖曳途中進戰應還原上次定位")
+CheckRetributionButtons(true)
 
 LeaveCombat()
 minimapButton:OnEnter()
@@ -667,7 +911,8 @@ LeaveCombat()
 minimapToggle:SetChecked(true)
 minimapToggle:OnClick()
 local frameCount = #frames
-local displays = FindControls("AuraContainer")
+local displays, enabledBefore = FindControls("AuraContainer"), {}
+for _, display in ipairs(displays) do enabledBefore[display] = display.enabled end
 assert(#displays > 0 and displays[1].enabled)
 assert(minimapButton.shown)
 SlashCmdList.SEALECHOTW("preview")
@@ -680,11 +925,14 @@ for _, display in ipairs(displays) do assert(display.enabled == false, "停用�
 local readsBefore = actionReads
 AdvanceTime(now)
 assert(actionReads == readsBefore, "停用後已排程的快捷列掃描應略過")
+EnterCombat()
+assert(not IsShown(castLeft) and not IsShown(castRight), "停用後進戰不應留下隱形施法區")
+LeaveCombat()
 
 talentConfig = 1
 Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
 assert(minimapButton.shown and #frames == frameCount, "再次啟用時應重用原有元件")
-for _, display in ipairs(displays) do assert(display.enabled, "重新啟用後應恢復原生增益監控") end
+for _, display in ipairs(displays) do assert(display.enabled == enabledBefore[display], "重新啟用應只恢復所選版面的監控") end
 assert(treeReads == 2, "切換天賦配置時應沿用已找到的節點")
 
 ranks[1], staged = 0, true
@@ -697,7 +945,7 @@ ranks[1] = 1
 Fire("TRAIT_CONFIG_UPDATED")
 assert(minimapButton.shown and #frames == frameCount, "洗點後重新學會應重用元件與偏好")
 
-print("PASS: 職業與天賦啟停、設定頁、小地圖、拖曳和原有戰鬥提示")
+print("PASS: 職業與天賦啟停、設定頁、小地圖、拖曳、懲戒切印提示與點擊施法")
 
 talentConfig, shieldRanks[2], staged = 2, 1, true
 Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
@@ -706,28 +954,26 @@ staged = false
 activeSpell, activeExpiration = 20423, now + 30
 Fire("TRAIT_CONFIG_UPDATED")
 local sealDisplay, shieldDisplay = assert(nativeIcons[20423]), assert(nativeIcons[20925])
+local otherSealDisplay = assert(nativeIcons[21084])
 assert(minimapButton.shown and move.enabled and not sample.shown, "防護模式可開啟設定與移動，應收起懲戒預覽")
 assert(not IsShown(liveCommandIcon) and not IsListening("UNIT_AURA"), "防護模式應停用懲戒顯示與事件")
-assert(nativeIcons[21084] == sealDisplay and nativeIcons[20166] == sealDisplay and nativeIcons[407798] == sealDisplay,
-    "切換各類聖印時應重用同一個左側原生圖示")
+assert(nativeIcons[1311649] == sealDisplay and nativeIcons[20166] == otherSealDisplay and nativeIcons[407798] == otherSealDisplay,
+    "憤怒聖印各等級共用主圖，其他聖印共用小圖示")
+assert(otherSealDisplay.anchor == sealDisplay.anchor and otherSealDisplay.icon.width < sealDisplay.anchor.width
+    and otherSealDisplay.icon.point == "BOTTOMLEFT", "其他聖印應在左格倒數旁顯示小圖示")
 assert(nativeIcons[20927] == shieldDisplay and nativeIcons[20928] == shieldDisplay and nativeIcons[1239570] == shieldDisplay,
     "神聖之盾各等級都應匹配同一個右側原生圖示")
 assert(sealDisplay.anchor.offsetX < 0 and shieldDisplay.anchor.offsetX > 0, "聖印應在左側，神聖之盾應在右側")
 
-local castButtons = {}
-for _, button in ipairs(FindControls("Button")) do
-    if button.template == "SecureActionButtonTemplate" then castButtons[button.offsetX] = button end
-end
+castButtons = CastButtons()
 local castSeal = assert(castButtons[sealDisplay.anchor.offsetX])
 local castShield = assert(castButtons[shieldDisplay.anchor.offsetX])
-local castFrame = castSeal.parent
-assert(castFrame == castShield.parent and castFrame.anchor == UIParent, "施法區應獨立於可拖曳的 HUD")
+assert(castSeal == castLeft and castShield == castRight, "切換模式應沿用同一對施法按鈕")
 assert(castSeal.attributes.spell == "憤怒聖印" and castShield.attributes.spell == "神聖之盾")
-for _, button in pairs(castButtons) do
-    assert(button.attributes.type == "spell" and button.mouseEnabled and not button.OnClick)
-    assert(#button.clicks == 2 and button.clicks[1] == "LeftButtonUp" and button.clicks[2] == "LeftButtonDown")
-    assert(IsShown(button), "防護模式應顯示施法按鈕")
-end
+assert(castSeal.attributes.spell == C_Spell.GetSpellName(sealDisplay.anchor.textures[2].texture)
+    and castShield.attributes.spell == C_Spell.GetSpellName(shieldDisplay.anchor.textures[2].texture),
+    "防護兩格的主圖應對應點擊施放的技能")
+assert(IsShown(castSeal) and IsShown(castShield), "防護模式應顯示施法按鈕")
 
 SlashCmdList.SEALECHOTW("move")
 assert(not IsShown(castSeal) and not IsShown(castShield), "拖曳時應暫停施法按鈕")
@@ -769,15 +1015,16 @@ assert(shownShield == 1239570 and shieldTime == "10秒" and charges == "4", "開
 CastSeal(21084)
 shieldCharges = 1
 AdvanceTime(now + 2.3)
-shownSeal, sealTime = ProtectionAura(sealDisplay)
+shownSeal, sealTime = ProtectionAura(otherSealDisplay)
 shownShield, shieldTime, charges = ProtectionAura(shieldDisplay)
-assert(shownSeal == 21084 and sealTime == "28秒", "戰鬥中換印時左側應跟著更新")
+assert(ProtectionAura(sealDisplay) == nil and shownSeal == 21084 and sealTime == "28秒",
+    "戰鬥中換正義聖印時應在憤怒聖印主圖上顯示正義小圖示與倒數")
 assert(castSeal.attributes.spell == "憤怒聖印", "即時增益變動不得改寫左側的施法綁定")
 assert(shownShield == 1239570 and shieldTime == "8秒" and charges == "1", "神聖之盾應持續顯示最後一次")
 shieldSpell = nil
-assert(ProtectionAura(shieldDisplay) == nil and ProtectionAura(sealDisplay) == 21084, "用完次數只應收起神聖之盾")
+assert(ProtectionAura(shieldDisplay) == nil and ProtectionAura(otherSealDisplay) == 21084, "用完次數只應收起神聖之盾")
 AdvanceTime(activeExpiration)
-assert(ProtectionAura(sealDisplay) == nil and auraReads == readsBeforeProtection, "聖印到期應收起，防護模式無需讀取受限增益")
+assert(ProtectionAura(otherSealDisplay) == nil and auraReads == readsBeforeProtection, "聖印到期應收起，防護模式無需讀取受限增益")
 assert(IsShown(castSeal) and IsShown(castShield), "增益消失後應維持可補印及補盾")
 
 talentConfig = 1
@@ -785,8 +1032,9 @@ Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
 assert(sealDisplay.parent.enabled and not IsShown(liveCommandIcon), "戰鬥中應延後套用配置切換")
 LeaveCombat()
 assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA") and not hud.shown, "離戰後應恢復懲戒模式")
-assert(not IsShown(castSeal) and not IsShown(castShield), "懲戒模式應停用防護施法按鈕")
+CheckRetributionButtons(false)
 EnterCombat()
+CheckRetributionButtons(true)
 assert(IsShown(liveCommandIcon) and IsShown(openerPrompt), "從防護切回懲戒後應正常提示補命令")
 LeaveCombat()
 shieldRanks[1] = 1
@@ -800,3 +1048,49 @@ Fire("TRAIT_CONFIG_UPDATED")
 assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA"), "洗掉神聖之盾後應恢復解印之怒提示")
 
 print("PASS: 防護模式啟用及切換、聖印倒數、神聖之盾倒數與次數、點擊施法")
+
+-- 在雙格就生效的聖印，換成一鍵版面後也應準時顯示警示。
+activeSpell, activeExpiration = 20920, now + 15
+Fire("UNIT_AURA", "player")
+layoutMenu.options["一鍵切印"].select()
+local rotation = SealEchoTWRotationButton
+local normal, warning = unpack(sealBars[20920])
+assert(normal == sealBars[20375][1] and warning.height == 3 and warning.barColor[2] < 0.3)
+assert(rotation.attributes.macrotext == "/castsequence [combat] reset=combat 正義聖印, 命令聖印")
+SlashCmdList.SEALECHOTW("move")
+hud:OnDragStart()
+hud.x, hud.y = 33, -70
+hud:OnDragStop()
+assert(not IsShown(rotation) and not IsShown(castLeft))
+EnterCombat()
+assert(IsShown(rotation) and not hud.mouseEnabled and rotation.parent.x == 33 and rotation.parent.y == -70)
+assert(IsShown(normal) and not IsShown(warning))
+AdvanceTime(activeExpiration - 5)
+assert(not IsShown(normal) and IsShown(warning), "最後 5 秒轉為橘紅")
+local oldExpiry = activeExpiration
+CastSeal(20375)
+AdvanceTime(now)
+assert(IsShown(normal) and not IsShown(warning), "重放同名不同等級聖印後應清除警示")
+AdvanceTime(oldExpiry)
+assert(IsShown(normal) and not IsShown(warning))
+AdvanceTime(activeExpiration - 5)
+assert(IsShown(warning))
+AdvanceTime(activeExpiration)
+assert(not IsShown(warning) and CueIcon(1311704).offsetX == castLeft.offsetX)
+LeaveCombat()
+local originalQuery = QueryCastSequence
+QueryCastSequence = nil
+activeSpell, activeExpiration = 20375, now + 30
+Fire("UNIT_AURA", "player")
+assert(not rotation.attributes.type and not rotation.attributes.macrotext)
+EnterCombat()
+assert(not IsShown(rotation) and IsShown(castRight) and CueIcon(1311703).offsetX == castRight.offsetX)
+QueryCastSequence = originalQuery
+LeaveCombat()
+assert(rotation.attributes.type == "macro")
+shieldRanks[1] = 1
+Fire("TRAIT_CONFIG_UPDATED")
+assert(not rotation.attributes.type and not IsShown(rotation) and IsShown(castShield))
+assert(castLeft.offsetX == -45 and castRight.offsetX == 45 and castLeft.width == 44)
+assert(not IsShown(normal) and not IsShown(warning) and not IsShown(swipes[1311703]))
+print("PASS: 單鍵拖曳、聖印最後 5 秒變色、重放與過期、序列不可用及轉防護")

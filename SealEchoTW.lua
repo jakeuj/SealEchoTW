@@ -1,4 +1,8 @@
 local addonName, addon = ...
+local rotationName = "SealEchoTWRotationButton"
+local rotationAction = "CLICK " .. rotationName .. ":LeftButton"
+BINDING_HEADER_SEALECHOTW = "台服聖印回音提示"
+_G["BINDING_NAME_" .. rotationAction] = "懲戒一鍵切印"
 local _, class = UnitClass("player")
 addon.isPaladin = class == "PALADIN"
 if not addon.isPaladin then return end
@@ -6,33 +10,45 @@ addon.holyShieldSpellID = 20925
 
 local command = {
     key = "command", name = "命令聖印", echo = 1311703,
+    color = { 1, 0.78, 0.22 },
     ranks = { 20375, 20915, 20918, 20919, 20920 },
     fallbackIcon = "Interface\\Icons\\Ability_Warrior_InnerRage",
 }
 local righteousness = {
     key = "righteousness", name = "正義聖印", echo = 1311704,
+    color = { 0.38, 0.83, 1 },
     ranks = { 20154, 21084, 20287, 20288, 20289, 20290, 20291, 20292, 20293 },
     fallbackIcon = "Interface\\Icons\\Ability_ThunderBolt",
 }
-local protectionSeal = { spellID = 1311649, x = -45, label = "施放憤怒聖印" }
-local protectionShield = { spellID = addon.holyShieldSpellID, x = 45, label = "施放神聖之盾" }
+local protectionSeal = { spellID = 1311649, label = "施放憤怒聖印" }
+local protectionShield = { spellID = addon.holyShieldSpellID, label = "施放神聖之盾" }
 local seals = { command, righteousness }
+local slotOffsets = { -45, 45 }
+local layouts = {
+    retribution = { spells = seals, combatOnly = true },
+    protection = { spells = { protectionSeal, protectionShield } },
+}
 local sealBySpell = { [20420] = false }
-local protectionSealIDs = { [407798] = true } -- 殉難聖印
+local wrathIDs = {
+    [protectionSeal.spellID] = true, [1311656] = true, [20163] = true,
+    [20419] = true, [20421] = true, [20422] = true, [20423] = true,
+}
+for spellID in pairs(wrathIDs) do sealBySpell[spellID] = false end
+local otherSealIDs = { [407798] = true } -- 殉難聖印
 for _, spellID in ipairs({
-    protectionSeal.spellID, 1311656, 20163, 20419, 20421, 20422, 20423, -- 憤怒
     20164, -- 公正
     20165, 20347, 20348, 20349, -- 光明
     20166, 20356, 20357, -- 智慧
     21082, 20162, 20305, 20306, 20307, 20308, -- 十字軍
 }) do
     sealBySpell[spellID] = false
-    protectionSealIDs[spellID] = true
+    otherSealIDs[spellID] = true
 end
 for _, seal in ipairs(seals) do
+    seal.spellID = seal.ranks[1]
     for _, spellID in ipairs(seal.ranks) do
         sealBySpell[spellID] = seal
-        protectionSealIDs[spellID] = true
+        otherSealIDs[spellID] = true
     end
 end
 local holyShieldIDs = { [addon.holyShieldSpellID] = true, [20927] = true, [20928] = true, [1239570] = true }
@@ -44,6 +60,10 @@ local bars = {
 }
 local iconSize = 44
 local hudWidth, hudHeight = 180, 78
+local miniSize, singleHeight = 30, 116
+local miniOffsets, miniTop = { -23, 23 }, -67
+local warningColor = { 1, 0.28, 0.09 }
+local whiteTexture = "Interface\\Buttons\\WHITE8X8"
 local maxEchoStacks = 3
 local commandPromptHeight, commandPromptGap = 18, 6
 local outlineTexture = "Interface\\AddOns\\" .. addonName .. "\\Media\\HighlightFrame"
@@ -72,10 +92,27 @@ local settingsCategory, RefreshSettings, finishMoveButton
 local UpdateMinimapVisibility, config
 local inCombat = false
 local commandCues = {}
-local auraDisplays = { retribution = {}, protection = {} }
+local auraDisplays = { retribution = {}, protection = {}, single = {}, dual = {} }
 local hud, moveBackground, commandPrompt
 local protectionLive, protectionSample, CreateProtectionSample
-local protectionClickFrame, protectionClickVisibility
+local clickFrame, clickVisibility
+local castButtons = {}
+local rotationButton, sequence, nextSeal, warnedSequence
+local singleLive, singleSample, CreateSingleSample
+local rotationKey
+
+local function SingleMode()
+    return mode == "retribution" and settings.retributionLayout == "single"
+end
+
+local function SpellTexture(seal)
+    return C_Spell.GetSpellTexture(seal.spellID) or seal.fallbackIcon
+end
+
+local function PositionMini(frame, parent, index)
+    frame:SetSize(miniSize, miniSize)
+    frame:SetPoint("TOP", parent, "TOP", miniOffsets[index], miniTop)
+end
 
 local function PositionHighlight(region, parent, style)
     region:ClearAllPoints()
@@ -99,16 +136,24 @@ local function CreateIconTexture(iconFrame)
     return icon
 end
 
-local function CreateSealIcon(parent, seal, x)
+local function PositionIcon(frame, parent, x)
+    frame:SetSize(iconSize, iconSize)
+    frame:SetPoint("TOP", parent, "TOP", x, -3)
+end
+
+local function CreateSpellIcon(parent, spell, x)
+    local iconFrame = CreateFrame("Frame", nil, parent)
+    PositionIcon(iconFrame, parent, x)
+    CreateIconTexture(iconFrame):SetTexture(SpellTexture(spell))
+    return iconFrame
+end
+
+local function CreateSealIcon(parent, seal, index)
     local tile = CreateFrame("Frame", nil, parent)
     tile:SetSize(84, 78)
-    tile:SetPoint("TOP", parent, "TOP", x, 0)
+    tile:SetPoint("TOP", parent, "TOP", slotOffsets[index], 0)
 
-    local iconFrame = CreateFrame("Frame", nil, tile)
-    iconFrame:SetSize(iconSize, iconSize)
-    iconFrame:SetPoint("TOP", tile, "TOP", 0, -3)
-    CreateIconTexture(iconFrame):SetTexture(C_Spell.GetSpellTexture(seal.ranks[1]) or seal.fallbackIcon)
-
+    local iconFrame = CreateSpellIcon(tile, seal, 0)
     local name = tile:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     name:SetPoint("TOP", iconFrame, "BOTTOM", 0, -4)
     name:SetText(seal.name)
@@ -139,10 +184,12 @@ local function CreateCommandPrompt(iconFrame)
     return prompt
 end
 
-local function CreateIcon(seal, x)
-    local iconFrame, binding, directGlow, tile = CreateSealIcon(hud, seal, x)
-    local cue = CreateFrame("Frame", nil, iconFrame)
-    cue:SetAllPoints()
+local function CreateIcon(index, seal)
+    local iconFrame, binding, directGlow, tile = CreateSealIcon(hud, seal, index)
+    -- 兩種懲戒版面共用同一套原生門檻和高亮。只定位一般外框，不碰增益按鈕。
+    local cue = CreateFrame("Frame", nil, hud)
+    cue:SetFrameLevel(hud:GetFrameLevel() + 12)
+    cue:SetSize(iconSize, iconSize)
     cue:SetAlpha(0)
 
     seal.binding = binding
@@ -165,6 +212,10 @@ local function SetHighlightStyle(id)
         for _, seal in ipairs(seals) do
             ApplyHighlight(seal.directGlow, seal.iconFrame, style)
         end
+        if singleLive then
+            ApplyHighlight(singleLive.glow, singleLive.main, style)
+            ApplyHighlight(singleLive.manualGlow, singleLive.manual, style)
+        end
     end
     for _, candidate in ipairs(highlightStyles) do
         for _, frame in ipairs(candidate.cueFrames) do
@@ -180,6 +231,13 @@ end
 
 local function RefreshBindings()
     if mode ~= "retribution" then return end
+    if SingleMode() then
+        local key = GetBindingKey(rotationAction)
+        rotationKey = key and GetBindingText(key, 1) or ""
+        singleLive.binding:SetText(nextSeal and rotationKey or "")
+        if RefreshSettings then RefreshSettings() end
+        return
+    end
     local found = {}
     for _, prefix in ipairs(bars) do
         for index = 1, 12 do
@@ -229,22 +287,95 @@ local function QueueBindings()
     end)
 end
 
-local function UpdateProtectionClickVisibility()
-    if not protectionClickFrame or inCombat or InCombatLockdown() then return end
+local function UpdateHUDVisibility()
+    local layout = layouts[mode]
+    local editing = moving or preview
+    hud:SetShown(not not (layout and (not layout.combatOnly or editing or inCombat)))
+    if inCombat or InCombatLockdown() then return end
+    -- 預覽和拖曳只顯示圖示，進戰時由遊戲恢復兩格的點擊區。
     local visibility = "hide"
-    if mode == "protection" then
-        visibility = (moving or preview) and "[combat] show; hide" or "show"
+    if layout then
+        visibility = (layout.combatOnly or editing) and "[combat] show; hide" or "show"
     end
-    if visibility ~= protectionClickVisibility then
-        RegisterStateDriver(protectionClickFrame, "visibility", visibility)
-        protectionClickVisibility = visibility
+    if visibility ~= clickVisibility then
+        RegisterStateDriver(clickFrame, "visibility", visibility)
+        clickVisibility = visibility
+    end
+end
+
+local function QueryNextSeal()
+    if not sequence then return end
+    local ok, index, item, spell = pcall(QueryCastSequence, sequence.text)
+    if ok and Safe(index) and Safe(item) and Safe(spell) and not item and (index == 1 or index == 2) then
+        local seal = sequence[index]
+        if spell == strlower(sequence.names[seal]) then return seal end
+    end
+    if not warnedSequence then
+        warnedSequence = true
+        print("聖印回音提示：無法確認切印順序，請先點下方亮起的小圖示。")
+    end
+end
+
+local function PrepareRotation(first)
+    if inCombat or InCombatLockdown() then return end
+    if not first then
+        sequence, nextSeal = nil, nil
+    else
+        local second = first == command and righteousness or command
+        local a = C_Spell.GetSpellName(first.spellID) or first.name
+        local b = C_Spell.GetSpellName(second.spellID) or second.name
+        local text = "reset=combat " .. a .. ", " .. b
+        if sequence and sequence.text == text and nextSeal then return end
+        sequence = { first, second, text = text, names = { [first] = a, [second] = b } }
+        nextSeal = QueryNextSeal()
+        if not nextSeal then sequence = nil end
+    end
+    -- 綁鍵也走同一顆按鈕。即使隱藏按鈕仍收到鍵盤事件，離戰時也不能施放。
+    rotationButton:SetAttribute("macrotext", nextSeal and ("/castsequence [combat] " .. sequence.text))
+    rotationButton:SetAttribute("type", nextSeal and "macro")
+    rotationButton:SetShown(nextSeal ~= nil)
+end
+
+local function PlaceCue(seal, target, enabled)
+    local cue = seal.cue
+    if seal.cueTarget ~= target then
+        cue:ClearAllPoints()
+        cue:SetScale(target:GetWidth() / iconSize)
+        cue:SetPoint("CENTER", target, "CENTER")
+        seal.cueTarget = target
+    end
+    cue:SetAlpha(enabled and 1 or 0)
+    if seal.bright then
+        seal.bright:SetAlpha(enabled and SingleMode() and nextSeal == seal and 1 or 0)
+    end
+end
+
+local function RenderSingle(editing, opener)
+    if editing and not singleSample then singleSample = CreateSingleSample(hud) end
+    if singleSample then
+        singleSample.frame:SetShown(not not editing)
+        if editing then singleSample.show((preview or righteousness).key) end
+    end
+    singleLive.frame:SetShown(not editing)
+    if editing then return end
+    local ready = opener and nextSeal == command
+    singleLive.icon:SetTexture(nextSeal and SpellTexture(nextSeal) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    local light = ready and 1 or 0.48
+    singleLive.icon:SetVertexColor(light, light, light)
+    singleLive.binding:SetText(nextSeal and rotationKey or "")
+    singleLive.glow:SetShown(not not ready)
+    singleLive.manualGlow:SetShown(opener and nextSeal ~= command)
+    for _, seal in ipairs(seals) do
+        local expiring = activeSeal == seal and activeUntil and activeUntil - GetTime() <= 5
+        local mini = singleLive[seal]
+        mini.normal:SetAlpha(expiring and 0 or 1)
+        mini.warning:SetAlpha(expiring and 1 or 0)
     end
 end
 
 local function Render()
     if not hud then return end
-    UpdateProtectionClickVisibility()
-    hud:SetShown(mode == "protection" or (mode == "retribution" and not not (moving or preview or inCombat)))
+    UpdateHUDVisibility()
     if mode == "protection" then
         local showSample = moving or preview == "protection"
         if showSample and not protectionSample then protectionSample = CreateProtectionSample(hud) end
@@ -255,14 +386,36 @@ local function Render()
     local carriedFullEcho = carriedCommandEchoUntil and carriedCommandEchoUntil > GetTime()
     local canSwitchToRighteousness = activeSeal == command or (not activeSeal and carriedFullEcho)
     local followRighteousnessStacks = activeSeal == righteousness
-        and (settings.righteousnessStacks > 1 or waitingForRighteousnessHit or carriedFullEcho)
+        and (SingleMode() or settings.righteousnessStacks > 1 or waitingForRighteousnessHit or carriedFullEcho)
     local startWithCommand = inCombat and not canSwitchToRighteousness and not followRighteousnessStacks
 
-    command.cue:SetAlpha(not preview and followRighteousnessStacks and 1 or 0)
-    righteousness.cue:SetAlpha(not preview and canSwitchToRighteousness and 1 or 0)
+    if SingleMode() then
+        PrepareRotation(canSwitchToRighteousness and righteousness or command)
+        local editing = moving or preview
+        RenderSingle(editing, startWithCommand)
+        -- 順序錯開時，門檻提示跟著固定技能走，中央仍忠實顯示按鍵下一發。
+        PlaceCue(command, nextSeal == command and singleLive.main or singleLive[command].icon,
+            not editing and followRighteousnessStacks)
+        PlaceCue(righteousness, nextSeal == righteousness and singleLive.main or singleLive[righteousness].icon,
+            not editing and canSwitchToRighteousness)
+        return
+    end
+    PlaceCue(command, command.iconFrame, not preview and followRighteousnessStacks)
+    PlaceCue(righteousness, righteousness.iconFrame, not preview and canSwitchToRighteousness)
     commandPrompt:SetShown(not preview and startWithCommand)
     command.directGlow:SetShown(preview == command)
     righteousness.directGlow:SetShown(preview == righteousness)
+end
+
+local function QueueSequenceRead()
+    if not SingleMode() or not sequence then return end
+    -- 暴雪在施法成功事件中才更新序列，等這輪事件結束再查詢，不以按下次數推算。
+    local generation, current = runtimeGeneration, sequence
+    C_Timer.After(0, function()
+        if generation ~= runtimeGeneration or current ~= sequence or not inCombat then return end
+        nextSeal = QueryNextSeal()
+        Render()
+    end)
 end
 
 local function SetActiveSeal(seal, expiration)
@@ -270,6 +423,13 @@ local function SetActiveSeal(seal, expiration)
     activeSeal, activeUntil = seal, expiration
     if expiration then
         local generation = runtimeGeneration
+        if expiration - GetTime() > 5 then
+            C_Timer.After(expiration - GetTime() - 5, function()
+                if generation == runtimeGeneration and SingleMode() and activeSeal == seal and activeUntil == expiration then
+                    Render()
+                end
+            end)
+        end
         C_Timer.After(math.max(0, expiration - GetTime()), function()
             if generation == runtimeGeneration and activeSeal == seal and activeUntil == expiration then
                 SetActiveSeal(nil, nil)
@@ -325,7 +485,7 @@ local function RefreshAuras()
     ReadActiveSeal()
 end
 
-local function CreateAuraDisplay(displayMode, parent, includeSpellIDs, initialize)
+local function CreateAuraDisplay(displayMode, parent, includeSpellIDs, initialize, size)
     -- 玩家增益的篩選與顯示交給客戶端。
     local display = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
     display:SetPoint("TOPLEFT")
@@ -335,7 +495,7 @@ local function CreateAuraDisplay(displayMode, parent, includeSpellIDs, initializ
     display:AddAuraSlot("Aura", "HELPFUL", {
         candidateFilters = { includeSpellIDs = includeSpellIDs },
         initializeFrame = function(button)
-            button:SetSize(iconSize, iconSize)
+            button:SetSize(size or iconSize, size or iconSize)
             button:SetPoint("CENTER", parent, "CENTER")
             initialize(button)
         end,
@@ -367,6 +527,7 @@ local function SetRighteousnessStacks(stacks)
     settings.righteousnessStacks = stacks
     for threshold, cue in ipairs(commandCues) do
         cue:SetAlpha(threshold == stacks and 1 or 0)
+        if command.brightCues then command.brightCues[threshold]:SetAlpha(threshold == stacks and 1 or 0) end
     end
     Render()
     if RefreshSettings then RefreshSettings() end
@@ -389,10 +550,10 @@ local function CreateStackLabel(parent)
     return count
 end
 
-local function CreateDurationLabel(parent)
+local function CreateDurationLabel(parent, x)
     local background = parent:CreateTexture(nil, "BACKGROUND")
     background:SetSize(27, 14)
-    background:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 2, 2)
+    background:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x or 2, 2)
     background:SetColorTexture(0, 0, 0, 0.8)
 
     local duration = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -400,8 +561,9 @@ local function CreateDurationLabel(parent)
     return duration
 end
 
-local function CreatePreviewIcon(parent, seal, x)
-    local iconFrame, binding, glow = CreateSealIcon(parent, seal, x)
+local function CreatePreviewIcon(parent, index)
+    local seal = seals[index]
+    local iconFrame, binding, glow = CreateSealIcon(parent, seal, index)
     local prompt = seal == command and CreateCommandPrompt(iconFrame)
     local overlay = CreateIconOverlay(iconFrame)
     local count = CreateStackLabel(overlay)
@@ -426,7 +588,7 @@ end
 local function CreateStackDisplays()
     local formatter = CreateCountFormatter()
     for _, seal in ipairs(seals) do
-        CreateAuraDisplay("retribution", CreateIconOverlay(seal.iconFrame), { [seal.echo] = true }, function(button)
+        CreateAuraDisplay("dual", CreateIconOverlay(seal.iconFrame), { [seal.echo] = true }, function(button)
             button:SetApplicationCount(CreateStackLabel(button), { formatter = formatter })
         end)
     end
@@ -446,10 +608,175 @@ local function CreateDurationDisplays()
         local includeSpellIDs = {}
         for _, spellID in ipairs(seal.ranks) do includeSpellIDs[spellID] = true end
 
-        CreateAuraDisplay("retribution", CreateIconOverlay(seal.iconFrame), includeSpellIDs, function(button)
+        CreateAuraDisplay("dual", CreateIconOverlay(seal.iconFrame), includeSpellIDs, function(button)
             button:SetDurationText(CreateDurationLabel(button), { textFormatter = formatter })
         end)
     end
+end
+
+local function Layer(parent)
+    local frame = CreateFrame("Frame", nil, parent)
+    frame:SetAllPoints()
+    return frame
+end
+
+local function Dot(parent, index, color)
+    local bar = CreateFrame("StatusBar", nil, parent)
+    bar:SetSize(5, 5)
+    bar:SetPoint("TOP", parent, "BOTTOM", (index - 2) * 9, -10)
+    bar:SetStatusBarTexture(whiteTexture)
+    bar:SetStatusBarColor(unpack(color))
+    local mask = bar:CreateMaskTexture()
+    mask:SetAllPoints()
+    mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    bar:GetStatusBarTexture():AddMaskTexture(mask)
+    bar:SetMinMaxValues(0, 1)
+    bar:SetValue(1)
+    return bar
+end
+
+local function DurationBar(parent, color)
+    local bar = CreateFrame("StatusBar", nil, parent)
+    bar:SetSize(miniSize, 3)
+    bar:SetPoint("TOP", parent, "BOTTOM", 0, -4)
+    bar:SetStatusBarTexture(whiteTexture)
+    bar:SetStatusBarColor(unpack(color))
+    return bar
+end
+
+local function EchoSwipe(parent)
+    local swipe = CreateFrame("Cooldown", nil, parent, "CooldownFrameTemplate")
+    swipe:SetAllPoints()
+    swipe:SetDrawEdge(false)
+    swipe:SetDrawBling(false)
+    swipe:SetDrawSwipe(true)
+    swipe:SetSwipeColor(0, 0, 0, 0.5)
+    swipe:SetHideCountdownNumbers(true)
+    swipe:EnableMouse(false)
+    return swipe
+end
+
+local function CreateSingleView(parent)
+    local view = { frame = Layer(parent) }
+    view.frame:Hide()
+    local main = CreateFrame("Frame", nil, view.frame)
+    PositionIcon(main, view.frame, 0)
+    view.main, view.icon = main, CreateIconTexture(main)
+    view.glow = main:CreateTexture(nil, "OVERLAY")
+    view.binding = main:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    view.binding:SetPoint("TOP", main, "BOTTOM", 0, -4)
+    view.binding:SetWidth(hudWidth)
+    view.binding:SetWordWrap(false)
+    for index, seal in ipairs(seals) do
+        local icon = CreateFrame("Frame", nil, view.frame)
+        PositionMini(icon, view.frame, index)
+        CreateIconTexture(icon):SetTexture(SpellTexture(seal))
+        local track = icon:CreateTexture(nil, "BACKGROUND")
+        track:SetSize(miniSize, 3)
+        track:SetPoint("TOP", icon, "BOTTOM", 0, -4)
+        track:SetColorTexture(0, 0, 0, 0.72)
+        for n = 1, maxEchoStacks do Dot(icon, n, { 0.17, 0.16, 0.14 }) end
+        view[seal] = { icon = icon }
+    end
+    view.manual = CreateFrame("Frame", nil, view[command].icon)
+    view.manual:SetSize(iconSize, iconSize)
+    view.manual:SetScale(miniSize / iconSize)
+    view.manual:SetPoint("CENTER")
+    view.manual:SetFrameLevel(main:GetFrameLevel() + 10)
+    view.manualGlow = view.manual:CreateTexture(nil, "OVERLAY")
+    return view
+end
+
+-- 與實戰共用尺寸與素材，預覽只使用範例資料，沒有可點擊的施法框架。
+CreateSingleSample = function(parent)
+    local view = CreateSingleView(parent)
+    for _, seal in ipairs(seals) do
+        local mini = view[seal]
+        mini.swipe = EchoSwipe(mini.icon)
+        mini.duration = DurationBar(mini.icon, seal.color)
+        mini.duration:SetMinMaxValues(0, 30)
+        for n = 1, maxEchoStacks do mini[n] = Dot(mini.icon, n, seal.color) end
+    end
+    view.show = function(example)
+        local mismatch = example == "manual"
+        local target = (example == "righteousness" or mismatch) and righteousness or command
+        local style = stylesByID[settings.highlightStyle]
+        ApplyHighlight(view.glow, view.main, style)
+        ApplyHighlight(view.manualGlow, view.manual, style)
+        view.icon:SetTexture(SpellTexture(target))
+        local light = mismatch and 0.48 or 1
+        view.icon:SetVertexColor(light, light, light)
+        view.binding:SetText(rotationKey or "")
+        view.glow:SetShown(not mismatch)
+        view.manualGlow:SetShown(mismatch)
+        for _, seal in ipairs(seals) do
+            local mini = view[seal]
+            local active = example ~= "opener" and (example == "righteousness" and seal == command
+                or example ~= "righteousness" and seal == righteousness)
+            local stacks = active and (seal == command and maxEchoStacks or settings.righteousnessStacks) or 0
+            for n = 1, maxEchoStacks do mini[n]:SetShown(n <= stacks) end
+            mini.duration:SetValue(active and (mismatch and 4 or 18) or 0)
+            mini.duration:SetStatusBarColor(unpack(mismatch and warningColor or seal.color))
+            mini.swipe:SetShown(active)
+            if active then
+                mini.swipe:SetCooldown(GetTime() - 4, 10)
+                if mini.swipe.Pause then mini.swipe:Pause() end
+            end
+        end
+    end
+    return view
+end
+
+local function BindMiniAuras(seal)
+    local mini = singleLive[seal]
+    local filter = { [seal.echo] = true }
+    for n = 1, maxEchoStacks do
+        CreateAuraDisplay("single", mini.icon, filter, function(button)
+            button:SetApplicationBar(Dot(button, n, seal.color), { minApplications = n - 1, maxApplications = n })
+            if n == 1 then button:SetDurationCooldown(EchoSwipe(button)) end
+        end, miniSize)
+    end
+    local ranks = {}
+    for _, id in ipairs(seal.ranks) do ranks[id] = true end
+    -- 倒數由客戶端驅動。先建立兩種顏色，最後五秒只切換自己的外層。
+    local function Timer(color)
+        local layer = Layer(mini.icon)
+        CreateAuraDisplay("single", layer, ranks, function(button)
+            button:SetDurationBar(DurationBar(button, color), { direction = Enum.StatusBarTimerDirection.RemainingTime })
+        end, miniSize)
+        return layer
+    end
+    mini.normal, mini.warning = Timer(seal.color), Timer(warningColor)
+end
+
+local function BindMainIcon(seal, echo, threshold)
+    local layer = Layer(seal.bright)
+    CreateAuraDisplay("single", layer, { [echo] = true }, function(button)
+        local bright = CreateFrame("StatusBar", nil, button)
+        bright:SetAllPoints()
+        bright:SetStatusBarTexture(SpellTexture(seal))
+        bright:GetStatusBarTexture():SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        button:SetApplicationBar(bright, { minApplications = threshold - 1, maxApplications = threshold })
+    end)
+    return layer
+end
+
+local function InitializeSingleView()
+    singleLive = CreateSingleView(hud)
+    local style = stylesByID[settings.highlightStyle]
+    ApplyHighlight(singleLive.glow, singleLive.main, style)
+    ApplyHighlight(singleLive.manualGlow, singleLive.manual, style)
+    for _, seal in ipairs(seals) do
+        BindMiniAuras(seal)
+        seal.bright = Layer(singleLive.main)
+    end
+    BindMainIcon(righteousness, command.echo, maxEchoStacks)
+    local cues = {}
+    for threshold = 1, maxEchoStacks do
+        cues[threshold] = BindMainIcon(command, righteousness.echo, threshold)
+        cues[threshold]:SetAlpha(threshold == settings.righteousnessStacks and 1 or 0)
+    end
+    command.brightCues = cues
 end
 
 local function InitializeRetributionDisplays()
@@ -469,6 +796,12 @@ local function InitializeRetributionDisplays()
         if not ok then
             print("聖印回音提示：原生增益顯示初始化失敗。", failure)
         else
+            local singleReady, singleError = pcall(InitializeSingleView)
+            nativeReady.single = singleReady
+            if not singleReady then
+                settings.retributionLayout = "dual"
+                print("聖印回音提示：一鍵切印初始化失敗，已切回雙格。", singleError)
+            end
             local countsReady, countError = pcall(CreateStackDisplays)
             if not countsReady then
                 print("聖印回音提示：回音層數顯示初始化失敗。", countError)
@@ -482,15 +815,9 @@ local function InitializeRetributionDisplays()
     return nativeReady.retribution
 end
 
-local function PositionProtectionIcon(frame, parent, spell)
-    frame:SetSize(iconSize, iconSize)
-    frame:SetPoint("TOP", parent, "TOP", spell.x, -3)
-end
-
-local function CreateProtectionSlot(parent, spell)
-    local slot = CreateFrame("Frame", nil, parent)
-    PositionProtectionIcon(slot, parent, spell)
-    CreateIconTexture(slot):SetTexture(C_Spell.GetSpellTexture(spell.spellID))
+local function CreateProtectionSlot(parent, index)
+    local spell = layouts.protection.spells[index]
+    local slot = CreateSpellIcon(parent, spell, slotOffsets[index])
     local label = slot:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     label:SetPoint("TOP", slot, "BOTTOM", 0, -4)
     label:SetText(spell.label)
@@ -500,8 +827,8 @@ end
 CreateProtectionSample = function(parent)
     local sample = CreateFrame("Frame", nil, parent)
     sample:SetAllPoints()
-    local seal = CreateProtectionSlot(sample, protectionSeal)
-    local shield = CreateProtectionSlot(sample, protectionShield)
+    local seal = CreateProtectionSlot(sample, 1)
+    local shield = CreateProtectionSlot(sample, 2)
     CreateDurationLabel(seal):SetText("18秒")
     CreateDurationLabel(shield):SetText("8秒")
     CreateStackLabel(shield):SetText("4")
@@ -513,25 +840,44 @@ local function PositionHUDFrame(frame)
     frame:SetPoint("CENTER", UIParent, "CENTER", settings.x or 0, settings.y or -136)
 end
 
-local function CreateProtectionClickFrame()
+local function CreateClickFrame()
     -- 施法按鈕獨立定位，避免戰鬥中切換增益或預覽時改動受保護框架。
     local frame = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
     frame:SetSize(hudWidth, hudHeight)
     frame:SetFrameStrata("HIGH")
     frame:SetClampedToScreen(true)
     frame:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
-    PositionHUDFrame(frame)
     frame:Hide()
-    for _, spell in ipairs({ protectionSeal, protectionShield }) do
-        local button = CreateFrame("Button", nil, frame, "SecureActionButtonTemplate")
-        PositionProtectionIcon(button, frame, spell)
+    local function CreateAction(name)
+        local button = CreateFrame("Button", name, frame, "SecureActionButtonTemplate")
         button:EnableMouse(true)
         button:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
-        button:SetAttribute("type", "spell")
-        button:SetAttribute("spell", C_Spell.GetSpellName(spell.spellID) or spell.spellID)
         button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+        return button
     end
+    for index = 1, #slotOffsets do
+        castButtons[index] = CreateAction()
+        castButtons[index]:SetAttribute("type", "spell")
+    end
+    rotationButton = CreateAction(rotationName)
+    PositionIcon(rotationButton, frame, 0)
+    rotationButton:Hide()
     return frame
+end
+
+local function BindCastButtons(layout)
+    -- 只在離戰套用配置時更新，戰鬥中的增益與提示不影響施法。
+    PrepareRotation(nil)
+    for index, button in ipairs(castButtons) do
+        button:ClearAllPoints()
+        if SingleMode() then
+            PositionMini(button, clickFrame, index)
+        else
+            PositionIcon(button, clickFrame, slotOffsets[index])
+        end
+        local spellID = layout and layout.spells[index].spellID
+        button:SetAttribute("spell", spellID and (C_Spell.GetSpellName(spellID) or spellID))
+    end
 end
 
 local function InitializeProtectionDisplays()
@@ -546,12 +892,21 @@ local function InitializeProtectionDisplays()
                 button:SetIcon(CreateIconTexture(button))
                 button:SetDurationText(CreateDurationLabel(button), { textFormatter = durationFormatter })
             end
-            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, protectionSeal), protectionSealIDs, InitializeIcon)
-            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, protectionShield), holyShieldIDs, function(button)
+            local sealSlot = CreateProtectionSlot(protectionLive, 1)
+            CreateAuraDisplay("protection", sealSlot, wrathIDs, InitializeIcon)
+            -- 其他聖印只在倒數旁顯示小圖示，主圖始終對應點擊施放的技能。
+            CreateAuraDisplay("protection", sealSlot, otherSealIDs, function(button)
+                local icon = button:CreateTexture(nil, "ARTWORK")
+                icon:SetSize(14, 14)
+                icon:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 1, 2)
+                icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+                button:SetIcon(icon)
+                button:SetDurationText(CreateDurationLabel(button, 16), { textFormatter = durationFormatter })
+            end)
+            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, 2), holyShieldIDs, function(button)
                 InitializeIcon(button)
                 button:SetApplicationCount(CreateStackLabel(button), { formatter = countFormatter })
             end)
-            protectionClickFrame = CreateProtectionClickFrame()
         end)
         nativeReady.protection, nativeFailed.protection = ok, not ok
         if not ok then print("聖印回音提示：防護增益顯示初始化失敗。", failure) end
@@ -561,14 +916,36 @@ end
 
 local function RestorePosition()
     PositionHUDFrame(hud)
-    if protectionClickFrame and not inCombat and not InCombatLockdown() then
-        PositionHUDFrame(protectionClickFrame)
+    if not inCombat and not InCombatLockdown() then
+        PositionHUDFrame(clickFrame)
+    end
+end
+
+local function ApplyLayout()
+    if not hud then return end
+    local single = SingleMode()
+    local dual = mode == "retribution" and not single
+    for _, frame in ipairs({ hud, clickFrame }) do
+        frame:SetSize(hudWidth, single and singleHeight or hudHeight)
+        frame:SetClampRectInsets(0, 0, single and 10 or commandPromptHeight + commandPromptGap, 0)
+    end
+    RestorePosition()
+    BindCastButtons(layouts[mode])
+    for _, seal in ipairs(seals) do
+        seal.tile:SetShown(dual)
+        seal.cue:SetAlpha(0)
+    end
+    if singleLive then singleLive.frame:Hide() end
+    if singleSample then singleSample.frame:Hide() end
+    for group, displays in pairs(auraDisplays) do
+        local enabled = group == mode or (group == "dual" and dual) or (group == "single" and single)
+        for _, display in ipairs(displays) do display:SetEnabled(enabled) end
     end
 end
 
 local function SavePosition()
     hud:StopMovingOrSizing()
-    if mode == "protection" and (inCombat or InCombatLockdown()) then
+    if inCombat or InCombatLockdown() then
         RestorePosition()
         return
     end
@@ -655,10 +1032,10 @@ local function CreateHUD()
     moveBackground:SetColorTexture(0.06, 0.08, 0.10, 0.88)
     moveBackground:Hide()
 
-    CreateIcon(command, -45)
-    CreateIcon(righteousness, 45)
+    for index, seal in ipairs(seals) do CreateIcon(index, seal) end
     commandPrompt = CreateCommandPrompt(command.iconFrame)
     SetHighlightStyle(settings.highlightStyle)
+    clickFrame = CreateClickFrame()
     RestorePosition()
 
     hud:SetScript("OnDragStart", function(self)
@@ -678,8 +1055,8 @@ SlashCmdList.SEALECHOTW = function(message)
         return
     end
     if operation == "preview" then
+        if inCombat or InCombatLockdown() then return end
         if mode == "protection" then
-            if inCombat or InCombatLockdown() then return end
             if preview then preview = nil else preview = "protection" end
         elseif preview == nil then
             preview = righteousness
@@ -732,7 +1109,7 @@ end
 
 local events = CreateFrame("Frame")
 local retributionEvents = {
-    "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED",
+    "PLAYER_DEAD", "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED",
     "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
 }
 local retributionUnitEvents = { "UNIT_SPELLCAST_SUCCEEDED", "UNIT_AURA" }
@@ -771,19 +1148,31 @@ local function SetRuntimeMode(nextMode)
         for _, event in ipairs(retributionEvents) do events:RegisterEvent(event) end
         for _, event in ipairs(retributionUnitEvents) do events:RegisterUnitEvent(event, "player") end
     end
-    if previousMode then
-        for _, display in ipairs(auraDisplays[previousMode]) do display:SetEnabled(false) end
-    end
-    if mode then
-        for _, display in ipairs(auraDisplays[mode]) do display:SetEnabled(true) end
-    end
-    for _, seal in ipairs(seals) do
-        if seal.tile then seal.tile:SetShown(mode == "retribution") end
-    end
+    ApplyLayout()
     if protectionLive then protectionLive:Hide() end
     if protectionSample then protectionSample:Hide() end
     if mode and not UpdateMinimapVisibility then UpdateMinimapVisibility = addon.RegisterMinimap(config) end
     if UpdateMinimapVisibility then UpdateMinimapVisibility() end
+end
+
+local function CanChangeLayout()
+    return not inCombat and not InCombatLockdown() and nativeReady.single ~= false
+end
+
+local function SetLayout(layout)
+    if not CanChangeLayout() or (layout ~= "single" and layout ~= "dual") then return end
+    if settings.retributionLayout == layout then return end
+    FinishMoving()
+    preview = nil
+    settings.retributionLayout = layout
+    if mode == "retribution" then
+        ApplyLayout()
+        RefreshAuras()
+        Render()
+        RefreshBindings()
+    elseif RefreshSettings then
+        RefreshSettings()
+    end
 end
 
 local function RefreshTalent()
@@ -830,6 +1219,7 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         SealEchoTWSettings = SealEchoTWSettings or {}
         settings = SealEchoTWSettings
         if type(settings.minimap) ~= "table" then settings.minimap = {} end
+        if settings.retributionLayout ~= "dual" then settings.retributionLayout = "single" end
         if not IsValidThreshold(settings.righteousnessStacks) then settings.righteousnessStacks = 1 end
         SetHighlightStyle(stylesByID[settings.highlightStyle] and settings.highlightStyle or defaultHighlight)
         config = {
@@ -839,6 +1229,10 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             maxStacks = maxEchoStacks,
             setStyle = SetHighlightStyle,
             setStacks = SetRighteousnessStacks,
+            setLayout = SetLayout,
+            canChangeLayout = CanChangeLayout,
+            createSingleSample = CreateSingleSample,
+            getRotationKey = function() return rotationKey end,
             setBinding = SetBindingLabel,
             createPreviewIcon = CreatePreviewIcon,
             createProtectionSample = CreateProtectionSample,
@@ -851,7 +1245,7 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             isRetribution = function() return mode == "retribution" end,
             isProtection = function() return mode == "protection" end,
             getStatus = function() return talentStatus end,
-            getMinimapIcon = function() return C_Spell.GetSpellTexture(command.ranks[1]) or command.fallbackIcon end,
+            getMinimapIcon = function() return C_Spell.GetSpellTexture(command.spellID) or command.fallbackIcon end,
         }
         settingsCategory, RefreshSettings = addon.RegisterSettings(config)
         RefreshCharacter(true)
@@ -862,6 +1256,8 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             inCombat = not not InCombatLockdown()
         elseif event == "PLAYER_REGEN_ENABLED" then
             inCombat = false
+            -- reset=combat 由遊戲重設，下一場依當下聖印重選起手。
+            nextSeal = nil
         end
         RefreshCharacter(event ~= "PLAYER_REGEN_ENABLED" or talentCheckPending)
     elseif event == "PLAYER_REGEN_DISABLED" then
@@ -869,10 +1265,20 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         inCombat = true
         FinishMoving()
         preview = nil
+        if SingleMode() then nextSeal = QueryNextSeal() end
         Render()
         if RefreshSettings then RefreshSettings() end
+    elseif event == "PLAYER_DEAD" then
+        SetActiveSeal(nil, nil)
+        carriedCommandEchoUntil, waitingForRighteousnessHit = nil, false
+        QueueSequenceRead()
+        Render()
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-        if mode ~= "retribution" or not Safe(spellID) then return end
+        if mode ~= "retribution" then return end
+        if not Safe(spellID) then
+            QueueSequenceRead()
+            return
+        end
         local seal = sealBySpell[spellID]
         if seal == nil then return end
         waitingForRighteousnessHit = seal == righteousness
@@ -880,13 +1286,13 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         if inCombat and seal ~= righteousness then carriedCommandEchoUntil = nil end
         -- 聖印在本分支持續 30 秒。離戰時改以實際增益的到期時間為準。
         SetActiveSeal(seal or nil, seal and GetTime() + 30 or nil)
-        Render()
+        if SingleMode() and inCombat then QueueSequenceRead() else Render() end
     elseif event == "UNIT_AURA" then
         if mode == "retribution" and not inCombat then
             RefreshAuras()
             Render()
         end
-    else
+    elseif event == "UPDATE_BINDINGS" or not SingleMode() then
         QueueBindings()
     end
 end)

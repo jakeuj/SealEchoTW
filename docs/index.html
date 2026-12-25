@@ -37,7 +37,7 @@
       <div class="hero-copy">
         <p class="game">《魔獸世界：永恆》懲戒聖騎士插件</p>
         <h1><span>台服聖印</span><span>回音提示</span></h1>
-        <p class="intro">看一眼 HUD，就知道何時該切換命令聖印與正義聖印。回音層數、剩餘秒數和快捷鍵都在圖示旁。</p>
+        <p class="intro">中央圖示亮起時，按同一鍵切換命令與正義聖印。也能用滑鼠點擊，或切回熟悉的雙格顯示。</p>
         <div class="actions">
           <a class="action action-primary" href="https://www.curseforge.com/wow/addons/seal-echo-tw">到 CurseForge 下載</a>
           <a class="action action-secondary" href="#install">查看安裝方式</a>
@@ -50,27 +50,27 @@
                width="330" height="224"
                alt="命令聖印亮起青色外框。正義聖印剩餘 21 秒，累積 3 層回音。">
         </div>
-        <figcaption>亮青外框提示切回命令聖印。快捷鍵顯示在圖示下方。</figcaption>
+        <figcaption>雙格模式下，亮青外框提示切回命令聖印。快捷鍵顯示在圖示下方。</figcaption>
       </figure>
     </section>
 
     <section class="guide-section" id="cues">
       <div class="section-intro">
         <h2>什麼時候切印？</h2>
-        <p>圖示右上角是回音層數，左下角是當前聖印的剩餘秒數。</p>
+        <p>一鍵模式下，等中央亮起再按一次，連按可能提早切印。小圖示亮起時直接點它修正。圓點表示回音層數，半透明遮罩顯示回音倒數，細條顯示聖印時間。</p>
       </div>
       <ol class="cues">
         <li>
           <h3>開場補命令</h3>
-          <p>開戰時若沒有聖印，也沒有上一場留下的 3 層命令回音，命令聖印上方會出現「補命令」。</p>
+          <p>開戰時若沒有聖印，也沒有上一場留下的 3 層命令回音，先施放命令聖印。</p>
         </li>
         <li>
           <h3>命令回音滿 3 層</h3>
-          <p>正義聖印圖示會亮起。按下你的快捷鍵切成正義聖印。</p>
+          <p>正義聖印圖示亮起時，切成正義聖印。</p>
         </li>
         <li>
           <h3>正義回音達到門檻</h3>
-          <p>命令聖印圖示亮起時，按鍵切回命令聖印。預設門檻為 1 層，也可調到 2 或 3 層以減少切印次數。</p>
+          <p>命令聖印圖示亮起時，切回命令聖印。預設門檻為 1 層，也可調到 2 或 3 層以減少切印次數。</p>
         </li>
       </ol>
     </section>
@@ -81,7 +81,7 @@
         <ol class="install-steps">
           <li>從 CurseForge 安裝。手動安裝時，將含有 <code>SealEchoTW.toc</code> 的 <code>SealEchoTW</code> 資料夾放入 <code>_forever_/Interface/AddOns/</code>。</li>
           <li>重新啟動遊戲，在角色選單的插件清單啟用「台服聖印回音提示」。</li>
-          <li>點出懲戒天賦「解印之怒」，將命令聖印與正義聖印拖到遊戲內建快捷列並綁定按鍵。</li>
+          <li>點出懲戒天賦「解印之怒」，進入戰鬥後就能左鍵點擊中央圖示，或直接點左右小圖示施放對應技能。</li>
         </ol>
       </section>
 
@@ -90,18 +90,18 @@
         <dl class="commands">
           <div>
             <dt><code>/sealecho settings</code></dt>
-            <dd>開啟繁中設定。可調整回切門檻、高亮樣式及快捷鍵顯示。</dd>
+            <dd>切換一鍵或雙格模式，調整回切門檻、高亮樣式，查看主手武器速度建議。</dd>
           </div>
           <div>
             <dt><code>/sealecho preview</code></dt>
-            <dd>預覽切正義與切回命令時的提示。</dd>
+            <dd>離戰時預覽切印提示。預覽圖示無法施法。</dd>
           </div>
           <div>
             <dt><code>/sealecho move</code></dt>
             <dd>離開戰鬥後拖曳 HUD，再輸入一次鎖定位置。</dd>
           </div>
         </dl>
-        <p class="help">快捷鍵沒顯示？先確認技能已放在遊戲內建快捷列並綁鍵。使用巨集或自訂快捷列時，可在設定頁手動填入實際按鍵。</p>
+        <p class="help">在遊戲的按鍵設定搜尋「懲戒一鍵切印」並綁定按鍵。雙格模式會讀取內建快捷列，也可手動填入鍵位文字。</p>
       </section>
     </div>
   </main>
