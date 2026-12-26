@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>台服聖印回音提示｜Seal Echo TW</title>
-  <meta name="description" content="《魔獸世界：永恆》懲戒聖騎士的繁中插件。安裝 Seal Echo TW，查看命令與正義聖印的切換提示、回音層數、剩餘時間與快捷鍵。">
+  <meta name="description" content="《魔獸世界：永恆》聖騎士繁中插件。左鍵點擊 HUD 圖示施放聖印或神聖之盾，查看切印提示、回音層數、剩餘時間與神聖之盾冷卻。">
   <link rel="canonical" href="https://jakeuj.com/SealEchoTW/">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="zh_TW">
   <meta property="og:title" content="台服聖印回音提示｜Seal Echo TW">
-  <meta property="og:description" content="《魔獸世界：永恆》懲戒聖騎士的切印提示。查看插件下載、安裝步驟與繁中設定。">
+  <meta property="og:description" content="《魔獸世界：永恆》聖騎士的切印提示與神聖之盾監控。查看點擊施法、安裝步驟與繁中設定。">
   <meta property="og:url" content="https://jakeuj.com/SealEchoTW/">
   <meta property="og:image" content="https://media.forgecdn.net/attachments/2340/895/2026-12-06_04-33-50.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -35,9 +35,9 @@
   <main class="shell" id="main" tabindex="-1">
     <section class="hero">
       <div class="hero-copy">
-        <p class="game">《魔獸世界：永恆》懲戒聖騎士插件</p>
+        <p class="game">《魔獸世界：永恆》聖騎士插件</p>
         <h1><span>台服聖印</span><span>回音提示</span></h1>
-        <p class="intro">中央圖示亮起時，按同一鍵切換命令與正義聖印。也能用滑鼠點擊，或切回熟悉的雙格顯示。</p>
+        <p class="intro">左鍵點擊 HUD 圖示就能施法，不必先綁快捷鍵。懲戒可用一鍵或雙格切印，防護可看神聖之盾的冷卻與剩餘次數。</p>
         <div class="actions">
           <a class="action action-primary" href="https://www.curseforge.com/wow/addons/seal-echo-tw">到 CurseForge 下載</a>
           <a class="action action-secondary" href="#install">查看安裝方式</a>
@@ -56,21 +56,21 @@
 
     <section class="guide-section" id="cues">
       <div class="section-intro">
-        <h2>什麼時候切印？</h2>
-        <p>一鍵模式下，等中央亮起再按一次，連按可能提早切印。小圖示亮起時直接點它修正。圓點表示回音層數，半透明遮罩顯示回音倒數，細條顯示聖印時間。</p>
+        <h2>懲戒模式怎麼切印？</h2>
+        <p>一鍵模式下，等中央亮起再按一次，連按可能提早切印。小圖示亮起時直接點它修正。圓點和旁邊的秒數代表回音層數與時間，細條顯示聖印時間。雙格模式則在右上角顯示回音層數，左下角顯示聖印秒數。</p>
       </div>
       <ol class="cues">
         <li>
           <h3>開場補命令</h3>
-          <p>開戰時若沒有聖印，也沒有上一場留下的 3 層命令回音，先施放命令聖印。</p>
+          <p>開戰時若沒有聖印，也沒有上一場留下的 3 層命令回音，先施放命令聖印。雙格模式看到「補命令」就點下方的圖示。</p>
         </li>
         <li>
           <h3>命令回音滿 3 層</h3>
-          <p>正義聖印圖示亮起時，切成正義聖印。</p>
+          <p>正義聖印圖示亮起時，點一下或按快捷鍵切成正義聖印。</p>
         </li>
         <li>
           <h3>正義回音達到門檻</h3>
-          <p>命令聖印圖示亮起時，切回命令聖印。預設門檻為 1 層，也可調到 2 或 3 層以減少切印次數。</p>
+          <p>命令聖印圖示亮起時，點一下切回命令聖印。預設門檻為 1 層，也可調到 2 或 3 層以減少切印次數。</p>
         </li>
       </ol>
     </section>
@@ -81,8 +81,9 @@
         <ol class="install-steps">
           <li>從 CurseForge 安裝。手動安裝時，將含有 <code>SealEchoTW.toc</code> 的 <code>SealEchoTW</code> 資料夾放入 <code>_forever_/Interface/AddOns/</code>。</li>
           <li>重新啟動遊戲，在角色選單的插件清單啟用「台服聖印回音提示」。</li>
-          <li>點出懲戒天賦「解印之怒」，進入戰鬥後就能左鍵點擊中央圖示，或直接點左右小圖示施放對應技能。</li>
+          <li>點出「解印之怒」可在戰鬥中使用懲戒模式。點出「神聖之盾」會優先啟用防護模式。兩種主 HUD 預設都在進戰時顯示。</li>
         </ol>
+        <p class="help">防護模式左格施放憤怒聖印，右格施放神聖之盾。扇形只表示神聖之盾的技能冷卻，略過公共冷卻。盾提前耗盡時，圖示反灰並在中央倒數。冷卻結束後亮框顯示「補盾」。離戰時若缺少正義之怒，可點左格上方的圖示補上。</p>
       </section>
 
       <section class="guide-section" id="settings">
@@ -90,11 +91,11 @@
         <dl class="commands">
           <div>
             <dt><code>/sealecho settings</code></dt>
-            <dd>切換一鍵或雙格模式，調整回切門檻、高亮樣式，查看主手武器速度建議。</dd>
+            <dd>取消勾選「僅戰鬥中顯示 HUD」可讓防護主 HUD 離戰常駐。也能切換懲戒版面、調整回切門檻與高亮樣式，或分別開關憤怒之錘與正義之怒提示。</dd>
           </div>
           <div>
             <dt><code>/sealecho preview</code></dt>
-            <dd>離戰時預覽切印提示。預覽圖示無法施法。</dd>
+            <dd>離戰時預覽目前模式的圖示。預覽和移動期間無法點擊施法，進戰時會自動結束。</dd>
           </div>
           <div>
             <dt><code>/sealecho move</code></dt>
@@ -102,6 +103,7 @@
           </div>
         </dl>
         <p class="help">在遊戲的按鍵設定搜尋「懲戒一鍵切印」並綁定按鍵。雙格模式會讀取內建快捷列，也可手動填入鍵位文字。</p>
+        <p class="help">所有學會憤怒之錘的聖騎士都能使用斬殺提示。敵人生命值降至 20% 或更低時，看到金框就用原本的技能鍵施放。</p>
       </section>
     </div>
   </main>

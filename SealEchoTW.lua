@@ -144,7 +144,8 @@ end
 local function CreateSpellIcon(parent, spell, x)
     local iconFrame = CreateFrame("Frame", nil, parent)
     PositionIcon(iconFrame, parent, x)
-    CreateIconTexture(iconFrame):SetTexture(SpellTexture(spell))
+    iconFrame.icon = CreateIconTexture(iconFrame)
+    iconFrame.icon:SetTexture(SpellTexture(spell))
     return iconFrame
 end
 
@@ -229,6 +230,188 @@ local function Safe(value)
     return not issecretvalue or not issecretvalue(value)
 end
 
+-- 斬殺提示與離戰補增益分開處理。前者只畫提示，後者才有安全施法按鈕。
+local hammerID, furyID = 24239, 25780
+local hammerRanks = { hammerID, 24274, 24275 }
+local hammer, fury, hammerSpell, furySpell
+local reminderHeight, reminderGap = 30, 10
+
+local function LearnedSpell(id, ranks)
+    local name = C_Spell.GetSpellName(id)
+    -- 以本地化名稱查法術書，同一技能的低等級也能使用。
+    if name and C_SpellBook and C_SpellBook.FindSpellBookSlotForSpell then
+        local ok, slot = pcall(C_SpellBook.FindSpellBookSlotForSpell, name)
+        if ok and Safe(slot) and slot then return name end
+    end
+    local known = C_SpellBook and C_SpellBook.IsSpellKnown or IsPlayerSpell or IsSpellKnown
+    if not known then return end
+    if ranks then
+        for _, rank in ipairs(ranks) do
+            if known(rank) then return name or rank end
+        end
+    elseif known(id) then
+        return name or id
+    end
+end
+
+local function DrawReminder(frame, spell, text)
+    frame:SetSize(reminderHeight, reminderHeight)
+    frame.icon = CreateIconTexture(frame)
+    frame.icon:SetTexture(C_Spell.GetSpellTexture(spell))
+    local background = frame:CreateTexture(nil, "BACKGROUND")
+    background:SetSize(54, 22)
+    background:SetPoint("LEFT", frame, "RIGHT", 1, 0)
+    background:SetColorTexture(0.04, 0.03, 0.02, 0.92)
+    frame.label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    frame.label:SetPoint("CENTER", background, "CENTER")
+    frame.label:SetText(text)
+end
+
+local function UpdateHammer(_, event)
+    if not hammerSpell then return end
+    if event ~= "UNIT_HEALTH" then hammer.cooldown = nil end
+    if moving or preview or not UnitExists("target") or not UnitCanAttack("player", "target")
+        or UnitIsDeadOrGhost("target") or UnitIsDeadOrGhost("player") then
+        hammer:Hide()
+        return
+    end
+    -- 血量可能是受限值。將階梯曲線的結果直接交給透明度，不在 Lua 比較血量。
+    local ok, alpha = pcall(UnitHealthPercent, "target", false, hammer.curve)
+    if not ok or (Safe(alpha) and type(alpha) ~= "number") then
+        hammer:Hide()
+        return
+    end
+    -- 連續的血量事件可共用冷卻物件。
+    hammer.cooldown = hammer.cooldown or C_Spell.GetSpellCooldownDuration(hammerSpell, true)
+    if not hammer.cooldown then
+        hammer:Hide()
+        return
+    end
+    hammer:SetAlpha(alpha)
+    local cue = hammer.cue
+    cue:SetAlphaFromBoolean(hammer.cooldown:IsActive(), 0, 1)
+    local range = C_Spell.IsSpellInRange(hammerSpell, "target")
+    local _, noMana = C_Spell.IsSpellUsable(hammerSpell)
+    local reason = Safe(range) and range == false and "距離過遠" or Safe(noMana) and noMana and "法力不足"
+    cue.icon:SetDesaturated(not not reason)
+    cue.label:SetText(reason or "憤怒之錘")
+    cue.border:SetShown(not reason)
+    hammer:Show()
+end
+
+local function PositionHammer()
+    if not hammerSpell then return end
+    hammer:ClearAllPoints()
+    if mode then
+        -- 雙格右上方避開左格的「補命令」，一鍵版面則對齊中央。
+        hammer:SetPoint("BOTTOM", hud, "TOP", SingleMode() and 0 or slotOffsets[2], reminderGap)
+    else
+        hammer:SetPoint("CENTER", UIParent, "CENTER", settings.x or 0,
+            (settings.y or -136) + hudHeight / 2 + reminderGap + reminderHeight / 2)
+    end
+end
+
+local function CreateHammer()
+    local frame = CreateFrame("Frame", nil, UIParent)
+    frame:SetSize(84, reminderHeight)
+    frame:SetClampedToScreen(true)
+    frame:EnableMouse(false)
+    frame:Hide()
+    local cue = CreateFrame("Frame", nil, frame)
+    cue:SetPoint("LEFT")
+    cue:EnableMouse(false)
+    DrawReminder(cue, hammerID, "憤怒之錘")
+    cue.border = cue:CreateTexture(nil, "OVERLAY")
+    cue.border:SetAllPoints()
+    cue.border:SetTexture(outlineTexture)
+    cue.border:SetVertexColor(1, 0.82, 0.25)
+    frame.cue = cue
+    local curve = C_CurveUtil.CreateCurve()
+    curve:SetType(Enum.LuaCurveType.Step)
+    curve:AddPoint(0, 1)
+    curve:AddPoint(0.20, 1)
+    curve:AddPoint(0.200001, 0)
+    curve:AddPoint(1, 0)
+    frame.curve = curve
+    frame:SetScript("OnEvent", UpdateHammer)
+    return frame
+end
+
+local function UpdateFury()
+    if not furySpell or inCombat or InCombatLockdown() then return end
+    local button = fury.button
+    if moving or preview or UnitIsDeadOrGhost("player") or IsMounted() or (UnitOnTaxi and UnitOnTaxi("player"))
+        or (UnitInVehicle and UnitInVehicle("player")) then
+        button:Hide()
+        return
+    end
+    local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, furyID)
+    button:SetShown(ok and Safe(aura) and aura == nil)
+end
+
+local function CreateFury()
+    -- 正義之怒是離戰提醒，只跟著主施法區定位，不繼承主 HUD 的戰鬥顯示條件。
+    local holder = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
+    holder:SetFrameStrata("HIGH")
+    holder:SetSize(84, reminderHeight)
+    holder:SetPoint("BOTTOM", clickFrame, "TOP", slotOffsets[1], reminderGap)
+    RegisterStateDriver(holder, "visibility", "[combat] hide; show")
+    local button = CreateFrame("Button", nil, holder, "SecureActionButtonTemplate")
+    button:Hide()
+    button:SetPoint("LEFT")
+    DrawReminder(button, furyID, "正義之怒")
+    button:EnableMouse(true)
+    button:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+    button:SetAttribute("type", "spell")
+    button:SetAttribute("unit", "player")
+    button:SetAttribute("spell", furySpell)
+    button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    holder.button = button
+    holder:SetScript("OnEvent", UpdateFury)
+    return holder
+end
+
+local function RefreshReminders()
+    if inCombat or InCombatLockdown() then return end
+    local nextHammer = settings.showHammer ~= false and C_Spell.GetSpellCooldownDuration
+        and UnitHealthPercent and C_CurveUtil and LearnedSpell(hammerID, hammerRanks) or nil
+    if hammerSpell ~= nextHammer then
+        if hammerSpell then
+            hammer:UnregisterAllEvents()
+            hammer:Hide()
+            if C_Spell.EnableSpellRangeCheck then C_Spell.EnableSpellRangeCheck(hammerSpell, false) end
+        end
+        hammerSpell = nextHammer
+        if hammerSpell then
+            hammer = hammer or CreateHammer()
+            for _, name in ipairs({ "PLAYER_TARGET_CHANGED", "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_USABLE",
+                "SPELL_RANGE_CHECK_UPDATE", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST" }) do
+                hammer:RegisterEvent(name)
+            end
+            for _, name in ipairs({ "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_FLAGS", "UNIT_FACTION" }) do
+                hammer:RegisterUnitEvent(name, "target")
+            end
+            if C_Spell.EnableSpellRangeCheck then C_Spell.EnableSpellRangeCheck(hammerSpell, true) end
+        end
+    end
+    PositionHammer()
+    UpdateHammer()
+    local nextFury = mode == "protection" and settings.showFury ~= false and LearnedSpell(furyID) or nil
+    if furySpell ~= nextFury then
+        furySpell = nextFury
+        if furySpell then
+            fury = fury or CreateFury()
+            fury:RegisterUnitEvent("UNIT_AURA", "player")
+            for _, name in ipairs({ "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST" }) do
+                fury:RegisterEvent(name)
+            end
+        elseif fury then
+            fury:UnregisterAllEvents()
+            fury.button:Hide()
+        end
+    end
+end
+
 local function RefreshBindings()
     if mode ~= "retribution" then return end
     if SingleMode() then
@@ -290,12 +473,13 @@ end
 local function UpdateHUDVisibility()
     local layout = layouts[mode]
     local editing = moving or preview
-    hud:SetShown(not not (layout and (not layout.combatOnly or editing or inCombat)))
+    local combatOnly = settings.combatOnly or (layout and layout.combatOnly)
+    hud:SetShown(not not (layout and (not combatOnly or editing or inCombat)))
     if inCombat or InCombatLockdown() then return end
     -- 預覽和拖曳只顯示圖示，進戰時由遊戲恢復兩格的點擊區。
     local visibility = "hide"
     if layout then
-        visibility = (layout.combatOnly or editing) and "[combat] show; hide" or "show"
+        visibility = (combatOnly or editing) and "[combat] show; hide" or "show"
     end
     if visibility ~= clickVisibility then
         RegisterStateDriver(clickFrame, "visibility", visibility)
@@ -376,7 +560,9 @@ end
 local function Render()
     if not hud then return end
     UpdateHUDVisibility()
+    UpdateHammer()
     if mode == "protection" then
+        UpdateFury()
         local showSample = moving or preview == "protection"
         if showSample and not protectionSample then protectionSample = CreateProtectionSample(hud) end
         if protectionSample then protectionSample:SetShown(not not showSample) end
@@ -550,15 +736,24 @@ local function CreateStackLabel(parent)
     return count
 end
 
-local function CreateDurationLabel(parent, x)
+local function CreateTimeBadge(parent, point, relativePoint, x, y)
     local background = parent:CreateTexture(nil, "BACKGROUND")
     background:SetSize(27, 14)
-    background:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x or 2, 2)
+    background:SetPoint(point, parent, relativePoint, x, y)
     background:SetColorTexture(0, 0, 0, 0.8)
 
     local duration = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     duration:SetPoint("CENTER", background, "CENTER")
     return duration
+end
+
+local function CreateDurationLabel(parent, x)
+    return CreateTimeBadge(parent, "BOTTOMLEFT", "BOTTOMLEFT", x or 2, 2)
+end
+
+local function CreateEchoLabel(parent, seal)
+    -- 回音秒數排在三顆圓點外側，留出小圖示和聖印時間條。
+    return CreateTimeBadge(parent, "CENTER", "BOTTOM", seal == command and -30 or 30, -12)
 end
 
 local function CreatePreviewIcon(parent, index)
@@ -594,10 +789,10 @@ local function CreateStackDisplays()
     end
 end
 
-local function CreateDurationFormatter()
+local function CreateDurationFormatter(format)
     local formatter = C_StringUtil.CreateNumericRuleFormatter()
     formatter:SetBreakpoints({ {
-        threshold = 0, format = "%d秒", step = 1, rounding = Enum.NumericRuleFormatRounding.Up,
+        threshold = 0, format = format or "%d秒", step = 1, rounding = Enum.NumericRuleFormatRounding.Up,
     } })
     return formatter
 end
@@ -644,18 +839,6 @@ local function DurationBar(parent, color)
     return bar
 end
 
-local function EchoSwipe(parent)
-    local swipe = CreateFrame("Cooldown", nil, parent, "CooldownFrameTemplate")
-    swipe:SetAllPoints()
-    swipe:SetDrawEdge(false)
-    swipe:SetDrawBling(false)
-    swipe:SetDrawSwipe(true)
-    swipe:SetSwipeColor(0, 0, 0, 0.5)
-    swipe:SetHideCountdownNumbers(true)
-    swipe:EnableMouse(false)
-    return swipe
-end
-
 local function CreateSingleView(parent)
     local view = { frame = Layer(parent) }
     view.frame:Hide()
@@ -692,7 +875,8 @@ CreateSingleSample = function(parent)
     local view = CreateSingleView(parent)
     for _, seal in ipairs(seals) do
         local mini = view[seal]
-        mini.swipe = EchoSwipe(mini.icon)
+        mini.echo = Layer(mini.icon)
+        CreateEchoLabel(mini.echo, seal):SetText("6秒")
         mini.duration = DurationBar(mini.icon, seal.color)
         mini.duration:SetMinMaxValues(0, 30)
         for n = 1, maxEchoStacks do mini[n] = Dot(mini.icon, n, seal.color) end
@@ -717,11 +901,7 @@ CreateSingleSample = function(parent)
             for n = 1, maxEchoStacks do mini[n]:SetShown(n <= stacks) end
             mini.duration:SetValue(active and (mismatch and 4 or 18) or 0)
             mini.duration:SetStatusBarColor(unpack(mismatch and warningColor or seal.color))
-            mini.swipe:SetShown(active)
-            if active then
-                mini.swipe:SetCooldown(GetTime() - 4, 10)
-                if mini.swipe.Pause then mini.swipe:Pause() end
-            end
+            mini.echo:SetShown(active)
         end
     end
     return view
@@ -733,7 +913,9 @@ local function BindMiniAuras(seal)
     for n = 1, maxEchoStacks do
         CreateAuraDisplay("single", mini.icon, filter, function(button)
             button:SetApplicationBar(Dot(button, n, seal.color), { minApplications = n - 1, maxApplications = n })
-            if n == 1 then button:SetDurationCooldown(EchoSwipe(button)) end
+            if n == 1 then
+                button:SetDurationText(CreateEchoLabel(button, seal), { textFormatter = CreateDurationFormatter() })
+            end
         end, miniSize)
     end
     local ranks = {}
@@ -824,14 +1006,112 @@ local function CreateProtectionSlot(parent, index)
     return slot
 end
 
+-- 無盾時才看得到底層的補盾提示或冷卻秒數。原生增益圖示會蓋住這兩者，
+-- 扇形再疊在圖示上方，增益秒數和次數放最上層，戰鬥中不用查增益狀態。
+local function CreateShieldView(slot)
+    local ready, waiting = Layer(slot), Layer(slot)
+    local border = ready:CreateTexture(nil, "OVERLAY")
+    border:SetAllPoints()
+    border:SetTexture(outlineTexture)
+    ColorHighlight(border, stylesByID.cyan)
+    CreateTimeBadge(ready, "BOTTOM", "BOTTOM", 0, 7):SetText("補盾")
+    local shade = waiting:CreateTexture(nil, "BACKGROUND")
+    shade:SetSize(26, 22)
+    shade:SetPoint("CENTER")
+    shade:SetColorTexture(0, 0, 0, 0.8)
+    local seconds = waiting:CreateFontString(nil, "OVERLAY", "NumberFontNormalLarge")
+    seconds:SetPoint("CENTER")
+    seconds:SetTextColor(1, 1, 1)
+
+    local swipe = CreateFrame("Cooldown", nil, slot, "CooldownFrameTemplate")
+    swipe:SetAllPoints()
+    swipe:SetFrameLevel(slot:GetFrameLevel() + 5)
+    swipe:SetReverse(false)
+    swipe:SetDrawEdge(false)
+    swipe:SetDrawBling(false)
+    swipe:SetDrawSwipe(true)
+    swipe:SetSwipeColor(0, 0, 0, 0.35)
+    swipe:SetHideCountdownNumbers(true)
+    swipe.noCooldownCount = true
+    swipe:EnableMouse(false)
+    return { icon = slot.icon, ready = ready, waiting = waiting, seconds = seconds, swipe = swipe }
+end
+
+local function SetShieldCooling(view, cooling)
+    -- 冷卻狀態可能是受限值，直接交給原生元件。
+    view.icon:SetDesaturated(cooling)
+    view.ready:SetAlphaFromBoolean(cooling, 0, 1)
+    view.waiting:SetAlphaFromBoolean(cooling, 1, 0)
+end
+
+local shieldView
+local function ClearShieldCooldown()
+    shieldView.duration = nil
+    shieldView.binding:SetEnabled(false)
+    shieldView.swipe:Clear()
+    shieldView.icon:SetDesaturated(false)
+    shieldView.ready:Hide()
+    shieldView.waiting:Hide()
+end
+
+local function UpdateShieldCooldown()
+    if not shieldView then return end
+    -- 使用與點擊施法相同的法術名稱，讓客戶端選等級並排除公共冷卻。
+    local spell = C_Spell.GetSpellName(protectionShield.spellID) or protectionShield.spellID
+    local duration = C_Spell.GetSpellCooldownDuration(spell, true)
+    if not duration then return ClearShieldCooldown() end
+    shieldView.duration = duration
+    shieldView.ready:Show()
+    shieldView.waiting:Show()
+    shieldView.binding:SetDuration(duration)
+    shieldView.binding:SetEnabled(true)
+    shieldView.swipe:SetCooldownFromDurationObject(duration)
+    SetShieldCooling(shieldView, duration:IsActive())
+end
+
+local function BindShieldCooldown(slot)
+    if not (C_Spell.GetSpellCooldownDuration and C_DurationUtil and C_DurationUtil.CreateDurationTextBinding) then
+        print("聖印回音提示：無法取得技能冷卻，神聖之盾只顯示增益與剩餘次數。")
+        return
+    end
+    local view = CreateShieldView(slot)
+    local binding = C_DurationUtil.CreateDurationTextBinding()
+    binding:SetFontString(view.seconds)
+    binding:SetFormatter(CreateDurationFormatter("%d"))
+    binding:SetExpiredText("")
+    binding:SetZeroDurationText("")
+    view.binding = binding
+    view.swipe:HookScript("OnCooldownDone", function()
+        if view.duration then SetShieldCooling(view, view.duration:IsActive()) end
+    end)
+    shieldView = view
+end
+
 CreateProtectionSample = function(parent)
     local sample = CreateFrame("Frame", nil, parent)
     sample:SetAllPoints()
     local seal = CreateProtectionSlot(sample, 1)
     local shield = CreateProtectionSlot(sample, 2)
     CreateDurationLabel(seal):SetText("18秒")
-    CreateDurationLabel(shield):SetText("8秒")
-    CreateStackLabel(shield):SetText("4")
+    local view = CreateShieldView(shield)
+    local labels = CreateIconOverlay(shield)
+    CreateDurationLabel(labels):SetText("8秒")
+    CreateStackLabel(labels):SetText("4")
+    view.seconds:SetText("4")
+    function sample:ShowShield(state)
+        local active = state == "active"
+        labels:SetShown(active)
+        view.ready:SetShown(state == "ready")
+        view.waiting:SetShown(state == "cooling")
+        view.icon:SetDesaturated(state == "cooling")
+        if state == "ready" then
+            view.swipe:Clear()
+        else
+            view.swipe:Pause()
+            view.swipe:SetCooldown(GetTime() - (active and 2 or 6), 10)
+        end
+    end
+    sample:ShowShield("active")
     return sample
 end
 
@@ -846,7 +1126,7 @@ local function CreateClickFrame()
     frame:SetSize(hudWidth, hudHeight)
     frame:SetFrameStrata("HIGH")
     frame:SetClampedToScreen(true)
-    frame:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
+    frame:SetClampRectInsets(0, 0, reminderHeight + reminderGap, 0)
     frame:Hide()
     local function CreateAction(name)
         local button = CreateFrame("Button", name, frame, "SecureActionButtonTemplate")
@@ -903,10 +1183,14 @@ local function InitializeProtectionDisplays()
                 button:SetIcon(icon)
                 button:SetDurationText(CreateDurationLabel(button, 16), { textFormatter = durationFormatter })
             end)
-            CreateAuraDisplay("protection", CreateProtectionSlot(protectionLive, 2), holyShieldIDs, function(button)
-                InitializeIcon(button)
-                button:SetApplicationCount(CreateStackLabel(button), { formatter = countFormatter })
+            local shieldSlot = CreateProtectionSlot(protectionLive, 2)
+            CreateAuraDisplay("protection", shieldSlot, holyShieldIDs, function(button)
+                button:SetIcon(CreateIconTexture(button))
+                local labels = CreateIconOverlay(button)
+                button:SetDurationText(CreateDurationLabel(labels), { textFormatter = durationFormatter })
+                button:SetApplicationCount(CreateStackLabel(labels), { formatter = countFormatter })
             end)
+            BindShieldCooldown(shieldSlot)
         end)
         nativeReady.protection, nativeFailed.protection = ok, not ok
         if not ok then print("聖印回音提示：防護增益顯示初始化失敗。", failure) end
@@ -927,10 +1211,11 @@ local function ApplyLayout()
     local dual = mode == "retribution" and not single
     for _, frame in ipairs({ hud, clickFrame }) do
         frame:SetSize(hudWidth, single and singleHeight or hudHeight)
-        frame:SetClampRectInsets(0, 0, single and 10 or commandPromptHeight + commandPromptGap, 0)
+        frame:SetClampRectInsets(0, 0, reminderHeight + reminderGap, 0)
     end
     RestorePosition()
     BindCastButtons(layouts[mode])
+    PositionHammer()
     for _, seal in ipairs(seals) do
         seal.tile:SetShown(dual)
         seal.cue:SetAlpha(0)
@@ -1023,7 +1308,7 @@ local function CreateHUD()
     hud:SetFrameStrata("MEDIUM")
     hud:SetMovable(true)
     hud:SetClampedToScreen(true)
-    hud:SetClampRectInsets(0, 0, commandPromptHeight + commandPromptGap, 0)
+    hud:SetClampRectInsets(0, 0, reminderHeight + reminderGap, 0)
     hud:RegisterForDrag("LeftButton")
     hud:Hide()
 
@@ -1143,10 +1428,15 @@ local function SetRuntimeMode(nextMode)
         activeSeal, activeUntil, bindingsQueued = nil, nil, nil
         carriedCommandEchoUntil, waitingForRighteousnessHit = nil, false
         for _, seal in ipairs(seals) do seal.bindingLabel = nil end
+    elseif previousMode == "protection" then
+        events:UnregisterEvent("SPELL_UPDATE_COOLDOWN")
+        if shieldView then ClearShieldCooldown() end
     end
     if mode == "retribution" then
         for _, event in ipairs(retributionEvents) do events:RegisterEvent(event) end
         for _, event in ipairs(retributionUnitEvents) do events:RegisterUnitEvent(event, "player") end
+    elseif mode == "protection" and shieldView then
+        events:RegisterEvent("SPELL_UPDATE_COOLDOWN")
     end
     ApplyLayout()
     if protectionLive then protectionLive:Hide() end
@@ -1205,9 +1495,12 @@ end
 
 local function RefreshCharacter(checkTalent)
     if checkTalent then RefreshTalent() end
+    RefreshReminders()
     if mode == "retribution" then
         RefreshAuras()
         QueueBindings()
+    elseif mode == "protection" then
+        UpdateShieldCooldown()
     end
     Render()
     if RefreshSettings then RefreshSettings() end
@@ -1219,6 +1512,7 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         SealEchoTWSettings = SealEchoTWSettings or {}
         settings = SealEchoTWSettings
         if type(settings.minimap) ~= "table" then settings.minimap = {} end
+        settings.combatOnly = settings.combatOnly ~= false
         if settings.retributionLayout ~= "dual" then settings.retributionLayout = "single" end
         if not IsValidThreshold(settings.righteousnessStacks) then settings.righteousnessStacks = 1 end
         SetHighlightStyle(stylesByID[settings.highlightStyle] and settings.highlightStyle or defaultHighlight)
@@ -1241,6 +1535,17 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
             resetPosition = ResetPosition,
             openSettings = OpenSettings,
             setMinimapShown = SetMinimapShown,
+            setDisplayOption = function(key, enabled)
+                if inCombat or InCombatLockdown() then return end
+                settings[key] = enabled
+                if key == "combatOnly" then
+                    if hud then UpdateHUDVisibility() end
+                else
+                    RefreshReminders()
+                    UpdateFury()
+                end
+            end,
+            canEditDisplay = function() return not inCombat and not InCombatLockdown() end,
             isActive = function() return mode ~= nil end,
             isRetribution = function() return mode == "retribution" end,
             isProtection = function() return mode == "protection" end,
@@ -1268,6 +1573,8 @@ events:SetScript("OnEvent", function(_, event, _, _, spellID)
         if SingleMode() then nextSeal = QueryNextSeal() end
         Render()
         if RefreshSettings then RefreshSettings() end
+    elseif event == "SPELL_UPDATE_COOLDOWN" then
+        UpdateShieldCooldown()
     elseif event == "PLAYER_DEAD" then
         SetActiveSeal(nil, nil)
         carriedCommandEchoUntil, waitingForRighteousnessHit = nil, false

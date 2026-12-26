@@ -1,5 +1,5 @@
 local frames, nativeCues, nativeCounts, nativeDurations = {}, {}, {}, {}
-local dots, swipes, bright, sealBars = {}, {}, {}, {}
+local dots, bright, sealBars = {}, {}, {}
 local sequenceIndex, boundKey, lastQuery = 1, nil, nil
 local bindingAction = "CLICK SealEchoTWRotationButton:LeftButton"
 local weaponID, weaponText, weaponHaste, weaponSpeed, gearReads = 42, "速度 3.40", 20, 2.5, 0
@@ -14,6 +14,14 @@ local cursorX, cursorY = 0, 0
 local playerClass, talentConfig, staged = "PALADIN", nil, false
 local ranks, treeReads = { [1] = 0, [2] = 0 }, 0
 local actionReads, auraReads = 0, 0
+local shieldCooldownEnd, cooldownReads = 0, 0
+local cooldownBinding
+
+-- 模擬戰鬥中只能由原生元件接收的布林值，避免 Lua 把受限的 false 當成 true。
+local function NativeBoolean(value)
+    if type(value) == "table" then return value.secret end
+    return value
+end
 
 local Widget = {}
 local function WidgetInstance(parent)
@@ -32,7 +40,9 @@ function Widget:Show() self:SetShown(true) end
 function Widget:IsVisible()
     return self.shown and (not self.parent or self.parent:IsVisible())
 end
-function Widget:SetAlpha(alpha) self.alpha = alpha end
+function Widget:SetAlpha(alpha) self.alpha = NativeBoolean(alpha) end
+function Widget:SetAlphaFromBoolean(value, yes, no) self.alpha = NativeBoolean(value) and yes or no end
+function Widget:SetDesaturated(value) self.gray = NativeBoolean(value) end
 function Widget:SetScale(scale) self.scale = scale end
 function Widget:SetScript(event, callback) self[event] = callback end
 function Widget:GetScript(event) return self[event] end
@@ -45,8 +55,9 @@ function Widget:HookScript(event, callback)
 end
 function Widget:RegisterEvent(event) self.events[event] = true end
 function Widget:UnregisterEvent(event) self.events[event] = nil end
+function Widget:UnregisterAllEvents() self.events = {} end
 function Widget:SetFrameLevel(level) self.level = level end
-function Widget:GetFrameLevel() return self.level or 0 end
+function Widget:GetFrameLevel() return self.level or (self.parent and self.parent:GetFrameLevel() + 1) or 0 end
 function Widget:SetTexture(path) self.texture = path end
 function Widget:SetBlendMode(mode) self.blend = mode end
 function Widget:SetVertexColor(...) self.color = { ... } end
@@ -63,11 +74,15 @@ function Widget:SetMinMaxValues(a, b) self.range = { a, b } end
 function Widget:SetValue(v) self.value = v end
 function Widget:SetStatusBarColor(...) self.barColor = { ... } end
 function Widget:SetSwipeColor(...) self.swipeColor = { ... } end
+function Widget:SetReverse(v) self.reverse = v end
 function Widget:SetDrawSwipe(v) self.drawSwipe = v end
 function Widget:SetDrawBling(v) self.bling = v end
 function Widget:SetDrawEdge(v) self.edge = v end
 function Widget:SetHideCountdownNumbers(v) self.hideNumbers = v end
 function Widget:SetCooldown(start, length) self.start, self.length = start, length end
+function Widget:Pause() self.paused = true end
+function Widget:Clear() self.start, self.length, self.duration = nil, nil, nil end
+function Widget:SetCooldownFromDurationObject(duration) self.duration = duration end
 function Widget:EnableMouse(enabled) self.mouseEnabled = enabled end
 function Widget:SetPoint(point, anchor, relativePoint, x, y)
     assert(not locked or not self.protected, "戰鬥鎖定時不得移動施法按鈕")
@@ -144,7 +159,6 @@ function Widget:AddAuraSlot(_, _, options)
     local spell = next(candidates)
     local button = WidgetInstance(self)
     options.initializeFrame(button)
-    if button.cooldown then swipes[spell] = button.cooldown end
     if button.timerBar then
         for id in pairs(candidates) do
             sealBars[id] = sealBars[id] or {}
@@ -179,14 +193,13 @@ function Widget:SetDurationBar(bar, options)
     assert(options.direction == Enum.StatusBarTimerDirection.RemainingTime)
     self.timerBar = bar
 end
-function Widget:SetDurationCooldown(swipe) self.cooldown = swipe end
-function Widget:SetApplicationCount(_, options) self.formatter = options.formatter end
-function Widget:SetDurationText(_, options) self.durationFormatter = options.textFormatter end
+function Widget:SetApplicationCount(label, options) self.count, self.formatter = label, options.formatter end
+function Widget:SetDurationText(label, options) self.time, self.durationFormatter = label, options.textFormatter end
 function Widget:SetIcon(icon) self.icon = icon end
 
 for _, method in ipairs({
     "SetFrameStrata", "SetMovable", "SetClampedToScreen", "SetClampRectInsets", "RegisterForDrag",
-    "SetHighlightTexture",
+    "SetHighlightTexture", "SetTextColor",
     "SetAllPoints", "SetColorTexture", "SetTexCoord", "SetAutoFocus", "ClearFocus",
     "SetWidth", "SetWordWrap", "SetJustifyH", "ClearAllPoints",
     "SetAuraProcessingPolicy", "SetUnit", "SetAuraSlotEnabled",
@@ -208,6 +221,7 @@ end
 local function ApplyVisibilityDrivers()
     for frame, driver in pairs(visibilityDrivers) do
         frame.shown = driver == "show" or (driver == "[combat] show; hide" and locked)
+            or (driver == "[combat] hide; show" and not locked)
     end
 end
 
@@ -294,6 +308,37 @@ C_Spell = {
             [20375] = "命令聖印", [20154] = "正義聖印",
             [1311649] = "憤怒聖印", [20925] = "神聖之盾",
         })[id]
+    end,
+    GetSpellCooldownDuration = function(spell, ignoreGCD)
+        assert(spell == "神聖之盾" and ignoreGCD == true, "應查詢實際施放的等級，略過公共冷卻")
+        cooldownReads = cooldownReads + 1
+        if not shieldCooldownEnd then return end
+        local finish = shieldCooldownEnd
+        return {
+            IsActive = function()
+                if locked then return { secret = finish > now } end
+                return finish > now
+            end,
+            Remaining = function() return math.max(0, finish - now) end,
+        }
+    end,
+}
+C_DurationUtil = {
+    CreateDurationTextBinding = function()
+        cooldownBinding = {
+            SetFontString = function(self, label) self.label = label end,
+            SetDuration = function(self, duration) self.duration = duration end,
+            SetFormatter = function(self, formatter) self.formatter = formatter end,
+            SetEnabled = function(self, enabled) self.enabled = enabled end,
+            SetExpiredText = function(self, text) self.expired = text end,
+            SetZeroDurationText = function(self, text) self.zero = text end,
+            Text = function(self)
+                assert(self.enabled)
+                local t = self.duration:Remaining()
+                return t > 0 and self.formatter:FormatNumber(t) or self.expired
+            end,
+        }
+        return cooldownBinding
     end,
 }
 C_StringUtil = {
@@ -490,6 +535,7 @@ local savedMinimap = arg[2] == "saved-minimap"
 if savedMinimap then
     SealEchoTWSettings.minimap = { angle = 180, hidden = true }
     SealEchoTWSettings.retributionLayout = "dual"
+    SealEchoTWSettings.combatOnly = false
 end
 ActionButton1 = { action = 1, bindingAction = "ACTIONBUTTON1" }
 ActionButton2 = { action = 2, bindingAction = "ACTIONBUTTON2" }
@@ -499,6 +545,16 @@ assert(not IsListening("UNIT_AURA") and #FindControls("AuraContainer") == 0 and 
     "天賦尚未讀取時應只登記設定與天賦監聽")
 SlashCmdList.SEALECHOTW("settings")
 assert(settingsPanel:IsVisible() and not FindControls("Button", "預覽補命令", settingsPanel)[1].enabled)
+local combatToggle
+for _, toggle in ipairs(FindControls("CheckButton", nil, settingsPanel)) do
+    if toggle.textures[1]:GetText() == "僅戰鬥中顯示 HUD" then combatToggle = toggle end
+end
+assert(combatToggle and combatToggle:GetChecked() == (not savedMinimap)
+    and SealEchoTWSettings.combatOnly == (not savedMinimap), "舊存檔預設只在戰鬥顯示，已儲存的關閉值應保留")
+local function SetCombatOnly(enabled)
+    combatToggle:SetChecked(enabled)
+    combatToggle:OnClick()
+end
 local dualOptions, singleOptions, sample = unpack(FindControls("Frame", nil, settingsPanel))
 assert(#FindControls("Frame", nil, sample) == 0, "停用時不必建範例圖示")
 talentConfig = 1
@@ -592,11 +648,16 @@ local function CheckSingleLayout()
     Fire("UPDATE_BINDINGS")
     AdvanceTime(now)
     assert(key:GetText() == "Q")
+    assert(#FindControls("Cooldown") == 0 and not IsListening("SPELL_UPDATE_COOLDOWN") and cooldownReads == 0,
+        "懲戒 HUD 和設定預覽不應建立扇形或監聽公共冷卻")
     for _, spell in ipairs({1311703, 1311704}) do
-        local swipe = swipes[spell]
-        assert(swipe.drawSwipe and swipe.hideNumbers and not swipe.edge and not swipe.bling and swipe.swipeColor[4] == 0.5)
-        assert(not swipe.mouseEnabled and #dots[spell] == 3)
+        local echo = dots[spell][1]
+        assert(#dots[spell] == 3 and echo.durationFormatter:FormatNumber(5.2) == "6秒")
+        local badge = echo.time.anchor
+        assert(badge.anchor == echo and badge.relativePoint == "BOTTOM" and badge.offsetY == -12)
+        assert(badge.offsetX == (spell == 1311703 and -30 or 30), "回音秒數應在圓點外側")
         for i, dot in ipairs(dots[spell]) do
+            assert((dot.time ~= nil) == (i == 1), "每種回音只需一個倒數")
             assert(dot.stackRange.minApplications == i - 1 and dot.stackRange.maxApplications == i)
             assert(dot.highlight.mask and dot.stackBar.width == 5)
         end
@@ -674,8 +735,8 @@ local function CheckSingleLayout()
     layoutMenu.options["雙格切印"].select()
     assert(layoutMenu.selection == "雙格切印" and dualOptions.shown and not singleOptions.shown)
     assert(not rotation.attributes.type and not rotation.attributes.macrotext and not IsShown(rotation))
-    assert(not swipes[1311703].parent.parent.enabled, "雙格模式不執行單鍵的原生監控")
-    print("PASS: 單鍵與滑鼠、切印順序與修正、遮罩、圓點、武器速度、切換版面")
+    assert(not dots[1311703][1].parent.enabled, "雙格模式不執行單鍵的原生監控")
+    print("PASS: 單鍵與滑鼠、切印順序與修正、回音秒數和圓點、武器速度、切換版面")
 end
 CheckSingleLayout()
 local hud = CueIcon(1311704).parent.parent
@@ -686,13 +747,19 @@ local castLeft = assert(castButtons[liveCommandIcon.parent.offsetX], "左格缺�
 local castRight = assert(castButtons[liveRighteousnessIcon.parent.offsetX], "右格缺少正義聖印施法按鈕")
 local castFrame = castLeft.parent
 assert(castFrame == castRight.parent and castFrame.anchor == UIParent, "施法區應獨立於可拖曳的 HUD")
+local function AssertAligned(button, icon, tile)
+    assert(castFrame.x == hud.x and castFrame.y == hud.y, "施法區應跟著 HUD 定位")
+    assert(button.anchor == castFrame and button.point == icon.point and button.relativePoint == icon.relativePoint)
+    assert(button.offsetX == icon.offsetX + (tile and tile.offsetX or 0)
+        and button.offsetY == icon.offsetY + (tile and tile.offsetY or 0), "點擊位置應對準圖示")
+    assert(button.width == icon.width and button.height == icon.height, "點擊範圍只應涵蓋圖示")
+end
 local function CheckRetributionButtons(visible)
     assert(castLeft.attributes.spell == "命令聖印" and castRight.attributes.spell == "正義聖印")
-    assert(IsShown(castLeft) == visible and IsShown(castRight) == visible, "兩格只應在懲戒實戰 HUD 顯示時接受點擊")
+    assert(castLeft:IsVisible() == visible and castRight:IsVisible() == visible, "兩格只應在懲戒實戰 HUD 顯示時接受點擊")
     if visible then
-        assert(castFrame.x == hud.x and castFrame.y == hud.y, "施法區應跟著 HUD 定位")
         for button, icon in pairs({ [castLeft] = liveCommandIcon, [castRight] = liveRighteousnessIcon }) do
-            assert(button.offsetY == icon.offsetY and button.width == icon.width and button.height == icon.height)
+            AssertAligned(button, icon, icon.parent)
             assert(button.attributes.spell == C_Spell.GetSpellName(icon.textures[2].texture), "主圖應對應點擊施放的技能")
         end
     end
@@ -856,6 +923,11 @@ assert(righteousnessInput:GetText() == "SHIFT+4", "指令改鍵位後應更新�
 autoRighteousness:OnClick()
 assert(SealEchoTWSettings.righteousness == nil and righteousnessInput:GetText() == "")
 assert(sampleRighteousness.textures[2]:GetText() == "4", "正義應恢復顯示原生快捷鍵")
+ActionButton1, ActionButton2 = nil, nil
+Fire("ACTIONBAR_SLOT_CHANGED")
+AdvanceTime(now)
+assert(sampleCommand.textures[2]:GetText() == "未綁定" and sampleRighteousness.textures[2]:GetText() == "未綁定")
+CheckRetributionButtons(true)
 
 local move = FindControls("Button", "移動 HUD", settingsPanel)[1]
 local reset = FindControls("Button", "還原預設位置", settingsPanel)[1]
@@ -973,7 +1045,73 @@ assert(castSeal.attributes.spell == "憤怒聖印" and castShield.attributes.spe
 assert(castSeal.attributes.spell == C_Spell.GetSpellName(sealDisplay.anchor.textures[2].texture)
     and castShield.attributes.spell == C_Spell.GetSpellName(shieldDisplay.anchor.textures[2].texture),
     "防護兩格的主圖應對應點擊施放的技能")
-assert(IsShown(castSeal) and IsShown(castShield), "防護模式應顯示施法按鈕")
+local function CheckProtectionVisibility(visible)
+    assert(hud:IsVisible() == visible and sealDisplay.anchor:IsVisible() == visible
+        and shieldDisplay.anchor:IsVisible() == visible, "防護兩格應跟著主 HUD 顯示或隱藏")
+    assert(castSeal:IsVisible() == visible and castShield:IsVisible() == visible, "主 HUD 隱藏時不能留下點擊區")
+end
+CheckProtectionVisibility(savedMinimap)
+SetCombatOnly(true)
+CheckProtectionVisibility(false)
+assert(minimapButton.shown and move.enabled and combatToggle.enabled)
+assert(visibilityDrivers[castFrame] == "[combat] show; hide")
+for _, action in ipairs({ "preview", "move" }) do
+    SlashCmdList.SEALECHOTW(action)
+    assert(hud:IsVisible() and not castSeal:IsVisible() and not castShield:IsVisible(), "離戰仍可預覽或拖曳，不能施法")
+    SlashCmdList.SEALECHOTW(action)
+    CheckProtectionVisibility(false)
+end
+EnterCombat()
+CheckProtectionVisibility(true)
+assert(not combatToggle.enabled)
+SetCombatOnly(false)
+assert(combatToggle.checked and SealEchoTWSettings.combatOnly, "戰鬥鎖定時不能更改 HUD 可見性設定")
+LeaveCombat()
+CheckProtectionVisibility(false)
+SetCombatOnly(false)
+CheckProtectionVisibility(true)
+assert(SealEchoTWSettings.combatOnly == false and visibilityDrivers[castFrame] == "show")
+settingsPanel:Hide()
+SlashCmdList.SEALECHOTW("settings")
+assert(not combatToggle.checked and combatToggle.enabled, "重新開啟設定頁應保留離戰常駐偏好")
+print("PASS: 防護 HUD 預設僅戰鬥顯示、離戰常駐、點擊區、拖曳預覽與戰鬥鎖定")
+AssertAligned(castSeal, sealDisplay.anchor)
+AssertAligned(castShield, shieldDisplay.anchor)
+local shieldSlot = shieldDisplay.anchor
+local swipe = assert(FindControls("Cooldown", nil, shieldSlot)[1])
+local ready, waiting = unpack(FindControls("Frame", nil, shieldSlot))
+assert(ready.textures[3]:GetText() == "補盾" and IsShown(ready) and not IsShown(waiting))
+assert(IsListening("SPELL_UPDATE_COOLDOWN") and cooldownReads > 0 and swipe.duration == cooldownBinding.duration)
+assert(swipe.drawSwipe and swipe.reverse == false and swipe.hideNumbers and not swipe.edge and not swipe.bling and not swipe.mouseEnabled)
+assert(swipe.swipeColor[4] > 0 and swipe.swipeColor[4] < 0.5 and swipe.noCooldownCount)
+assert(cooldownBinding.label.parent == waiting and cooldownBinding.label.point == "CENTER")
+assert(ready:GetFrameLevel() < shieldDisplay:GetFrameLevel() and waiting:GetFrameLevel() < shieldDisplay:GetFrameLevel()
+    and shieldDisplay:GetFrameLevel() < swipe:GetFrameLevel(), "生效的盾圖示應蓋住底層提示，扇形疊在圖示上")
+assert(shieldDisplay.time.parent:GetFrameLevel() > swipe:GetFrameLevel()
+    and shieldDisplay.count.parent:GetFrameLevel() > swipe:GetFrameLevel(), "扇形不可蓋住增益秒數和次數")
+do
+    local sampleSwipe
+    for _, control in ipairs(FindControls("Cooldown")) do
+        if control.parent.parent.parent == settingsPanel then sampleSwipe = control end
+    end
+    assert(sampleSwipe and sampleSwipe.paused and sampleSwipe.start == now - 2)
+    local slot = sampleSwipe.parent
+    local cue, cd, labels = unpack(FindControls("Frame", nil, slot))
+    assert(IsShown(labels) and not slot.icon.gray and not IsShown(cue) and not IsShown(cd))
+    local function PreviewShield(label)
+        local button = assert(FindControls("Button", label, settingsPanel)[1])
+        assert(IsShown(button) and not IsShown(FindControls("Button", "預覽切正義", settingsPanel)[1]))
+        button:OnClick()
+        assert(IsShown(ready) and not shieldSlot.icon.gray and IsShown(castShield), "頁內預覽不能改動即時提示和施法")
+    end
+    PreviewShield("預覽盾耗盡")
+    assert(not IsShown(cue) and IsShown(cd) and slot.icon.gray and not IsShown(labels))
+    assert(cd.textures[2]:GetText() == "4" and sampleSwipe.start == now - 6)
+    PreviewShield("預覽可補盾")
+    assert(IsShown(cue) and not IsShown(cd) and not slot.icon.gray and not IsShown(labels) and not sampleSwipe.start)
+    PreviewShield("預覽盾生效")
+    assert(not IsShown(cue) and not IsShown(cd) and not slot.icon.gray and IsShown(labels))
+end
 
 SlashCmdList.SEALECHOTW("move")
 assert(not IsShown(castSeal) and not IsShown(castShield), "拖曳時應暫停施法按鈕")
@@ -1006,10 +1144,16 @@ local shownSeal, sealTime = ProtectionAura(sealDisplay)
 assert(shownSeal == 20423 and sealTime == "30秒", "開戰前應顯示已生效的憤怒聖印及倒數")
 SlashCmdList.SEALECHOTW("preview")
 assert(ProtectionAura(sealDisplay) == nil and ProtectionAura(shieldDisplay) == nil, "預覽時應隱藏即時圖示")
+assert(not IsShown(swipe), "拖曳和預覽不能露出真實冷卻")
 assert(not IsShown(castSeal) and not IsShown(castShield), "預覽圖示不應觸發施法")
 local readsBeforeProtection = auraReads
 EnterCombat()
 assert(IsShown(castSeal) and IsShown(castShield), "進戰退出預覽後應可點擊施法")
+SlashCmdList.SEALECHOTW("preview")
+shieldCooldownEnd = now + 8
+Fire("SPELL_UPDATE_COOLDOWN")
+assert(IsShown(swipe) and swipe.duration == cooldownBinding.duration and cooldownBinding:Text() == "8")
+assert(shieldSlot.icon.gray and not shieldDisplay.icon.gray and not IsShown(ready) and IsShown(waiting))
 local shownShield, shieldTime, charges = ProtectionAura(shieldDisplay)
 assert(shownShield == 1239570 and shieldTime == "10秒" and charges == "4", "開戰應退出預覽並顯示神聖之盾倒數與次數")
 CastSeal(21084)
@@ -1023,6 +1167,24 @@ assert(castSeal.attributes.spell == "憤怒聖印", "即時增益變動不得改
 assert(shownShield == 1239570 and shieldTime == "8秒" and charges == "1", "神聖之盾應持續顯示最後一次")
 shieldSpell = nil
 assert(ProtectionAura(shieldDisplay) == nil and ProtectionAura(otherSealDisplay) == 21084, "用完次數只應收起神聖之盾")
+assert(IsShown(waiting) and cooldownBinding:Text() == "6" and not IsShown(ready), "盾提前耗盡時顯示技能剩餘冷卻")
+AdvanceTime(shieldCooldownEnd - 0.1)
+assert(cooldownBinding:Text() == "1")
+AdvanceTime(shieldCooldownEnd)
+swipe:OnCooldownDone()
+assert(IsShown(ready) and not IsShown(waiting) and not shieldSlot.icon.gray and cooldownBinding:Text() == "")
+Fire("SPELL_UPDATE_COOLDOWN")
+assert(IsShown(ready) and not shieldSlot.icon.gray, "只有公共冷卻時不應出現神聖之盾冷卻提示")
+shieldCooldownEnd = nil
+Fire("SPELL_UPDATE_COOLDOWN")
+assert(not IsShown(ready) and not IsShown(waiting) and not swipe.duration, "缺少冷卻資料時不能誤報可補盾")
+shieldCooldownEnd = now + 2
+Fire("SPELL_UPDATE_COOLDOWN")
+shieldSpell, shieldExpiration, shieldCharges = 20927, now + 5, 3
+AdvanceTime(shieldCooldownEnd)
+Fire("SPELL_UPDATE_COOLDOWN")
+assert(ProtectionAura(shieldDisplay) == 20927 and not IsShown(waiting) and not shieldSlot.icon.gray,
+    "冷卻先結束時，生效中的盾仍應遮住底層補盾提示")
 AdvanceTime(activeExpiration)
 assert(ProtectionAura(otherSealDisplay) == nil and auraReads == readsBeforeProtection, "聖印到期應收起，防護模式無需讀取受限增益")
 assert(IsShown(castSeal) and IsShown(castShield), "增益消失後應維持可補印及補盾")
@@ -1032,14 +1194,19 @@ Fire("ACTIVE_COMBAT_CONFIG_CHANGED")
 assert(sealDisplay.parent.enabled and not IsShown(liveCommandIcon), "戰鬥中應延後套用配置切換")
 LeaveCombat()
 assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA") and not hud.shown, "離戰後應恢復懲戒模式")
+assert(not IsListening("SPELL_UPDATE_COOLDOWN") and not IsShown(swipe))
+assert(not swipe.duration and not cooldownBinding.enabled, "停用防護應清除冷卻並停止倒數")
+assert(not IsShown(FindControls("Button", "預覽可補盾", settingsPanel)[1]))
 CheckRetributionButtons(false)
 EnterCombat()
 CheckRetributionButtons(true)
 assert(IsShown(liveCommandIcon) and IsShown(openerPrompt), "從防護切回懲戒後應正常提示補命令")
 LeaveCombat()
 shieldRanks[1] = 1
+shieldCooldownEnd = now + 3
 Fire("TRAIT_CONFIG_UPDATED")
 assert(sealDisplay.parent.enabled and not IsShown(liveCommandIcon), "兩個天賦同時點出時應優先顯示防護模式")
+assert(IsShown(swipe) and IsShown(waiting) and cooldownBinding:Text() == "3", "切回防護應立即讀取進行中的冷卻")
 shieldRanks[1], staged = 0, true
 Fire("TRAIT_CONFIG_UPDATED")
 assert(sealDisplay.parent.enabled, "未套用的洗點應延用已確認的防護狀態")
@@ -1047,7 +1214,7 @@ staged = false
 Fire("TRAIT_CONFIG_UPDATED")
 assert(not sealDisplay.parent.enabled and IsListening("UNIT_AURA"), "洗掉神聖之盾後應恢復解印之怒提示")
 
-print("PASS: 防護模式啟用及切換、聖印倒數、神聖之盾倒數與次數、點擊施法")
+print("PASS: 防護模式切換、盾增益與冷卻、提前耗盡、補盾提示、排除 GCD、預覽、點擊施法")
 
 -- 在雙格就生效的聖印，換成一鍵版面後也應準時顯示警示。
 activeSpell, activeExpiration = 20920, now + 15
@@ -1092,5 +1259,181 @@ shieldRanks[1] = 1
 Fire("TRAIT_CONFIG_UPDATED")
 assert(not rotation.attributes.type and not IsShown(rotation) and IsShown(castShield))
 assert(castLeft.offsetX == -45 and castRight.offsetX == 45 and castLeft.width == 44)
-assert(not IsShown(normal) and not IsShown(warning) and not IsShown(swipes[1311703]))
+assert(not IsShown(normal) and not IsShown(warning) and not IsShown(dots[1311703][1].time))
 print("PASS: 單鍵拖曳、聖印最後 5 秒變色、重放與過期、序列不可用及轉防護")
+
+local function CheckReminders()
+    local target, canAttack, dead, health = true, true, false, 0.21
+    local mounted, playerDead, furyAura, learned = false, false, nil, true
+    local outOfRange, oom, cooling, watching = false, false, false, false
+    local furyReads, queryFails = 0, false
+    local name, duration, aura = C_Spell.GetSpellName, C_Spell.GetSpellCooldownDuration, C_UnitAuras.GetPlayerAuraBySpellID
+    C_Spell.GetSpellName = function(id)
+        if id == 24239 then return "憤怒之錘" end
+        if id == 25780 then return "正義之怒" end
+        return name(id)
+    end
+    C_SpellBook = { FindSpellBookSlotForSpell = function(spell)
+        assert(not locked)
+        if learned then return spell == "憤怒之錘" and 5 or 6 end
+    end }
+    C_UnitAuras.GetPlayerAuraBySpellID = function(id)
+        if id ~= 25780 then return aura(id) end
+        furyReads = furyReads + 1
+        assert(not locked)
+        if queryFails then error("受限增益") end
+        return furyAura
+    end
+    function UnitExists(unit) return unit == "target" and target end
+    function UnitCanAttack(unit, other) return unit == "player" and other == "target" and canAttack end
+    function UnitIsDeadOrGhost(unit) return unit == "target" and dead or unit == "player" and playerDead end
+    function IsMounted() return mounted end
+    function issecretvalue(v) return type(v) == "table" and v.secret ~= nil end
+    Enum.LuaCurveType = { Step = 1 }
+    C_CurveUtil = { CreateCurve = function()
+        return {
+            SetType = function(_, kind) assert(kind == Enum.LuaCurveType.Step) end,
+            AddPoint = function(self, x, y) self[#self + 1] = {x, y} end,
+        }
+    end }
+    function UnitHealthPercent(unit, predicted, curve)
+        assert(unit == "target" and not predicted)
+        if not health then error("受限目標") end
+        local result
+        for _, point in ipairs(curve) do
+            if health >= point[1] then result = point[2] end
+        end
+        return { secret = result }
+    end
+    C_Spell.GetSpellCooldownDuration = function(spell, ignoreGCD)
+        if spell ~= "憤怒之錘" then return duration(spell, ignoreGCD) end
+        assert(ignoreGCD)
+        return { IsActive = function() return { secret = cooling } end }
+    end
+    C_Spell.EnableSpellRangeCheck = function(spell, enabled)
+        assert(spell == "憤怒之錘")
+        watching = enabled
+    end
+    C_Spell.IsSpellInRange = function(spell, unit)
+        assert(spell == "憤怒之錘" and unit == "target")
+        return not outOfRange
+    end
+    C_Spell.IsSpellUsable = function() return not oom, oom end
+
+    Fire("SPELLS_CHANGED")
+    SlashCmdList.SEALECHOTW("settings")
+    local _, hammerToggle, furyToggle = unpack(FindControls("CheckButton", nil, settingsPanel))
+    assert(hammerToggle.checked and furyToggle.checked and watching)
+    local hammer, fury
+    for _, frame in ipairs(frames) do
+        if frame.icon and frame.icon.texture == 24239 then hammer = frame end
+        if frame.attributes.spell == "正義之怒" then fury = frame end
+    end
+    assert(hammer and not hammer.mouseEnabled and not IsShown(hammer) and hammer.parent.offsetX == 45)
+    assert(fury and fury:IsVisible() and fury.attributes.type == "spell" and fury.attributes.unit == "player")
+    assert(fury.parent.anchor == castFrame and fury.parent.offsetX == -45 and fury.mouseEnabled)
+    assert(fury.parent.offsetY > 0 and fury.width == 30 and #fury.clicks == 2)
+    SetCombatOnly(true)
+    CheckProtectionVisibility(false)
+    assert(fury:IsVisible(), "離戰隱藏主 HUD 時仍可用獨立的正義之怒提醒")
+    local function CheckFury(value, expected)
+        furyAura = value
+        Fire("UNIT_AURA", "player")
+        assert(fury:IsVisible() == expected)
+    end
+    CheckFury({}, false)
+    CheckFury({ secret = true }, false)
+    queryFails = true
+    CheckFury(nil, false)
+    queryFails = false
+    CheckFury(nil, true)
+    mounted = true
+    Fire("PLAYER_MOUNT_DISPLAY_CHANGED")
+    assert(not fury:IsVisible())
+    mounted = false
+    Fire("PLAYER_MOUNT_DISPLAY_CHANGED")
+    assert(fury:IsVisible())
+    health = 0.2
+    Fire("UNIT_HEALTH", "target")
+    assert(IsShown(hammer) and hammer.border.shown and not hammer.icon.gray)
+    for _, action in ipairs({ "preview", "move" }) do
+        SlashCmdList.SEALECHOTW(action)
+        assert(not fury:IsVisible() and not IsShown(hammer), "預覽與拖曳應隱藏額外提示及點擊區")
+        SlashCmdList.SEALECHOTW(action)
+        assert(fury:IsVisible() and IsShown(hammer))
+        CheckProtectionVisibility(false)
+    end
+    local reads = furyReads
+    EnterCombat()
+    Fire("UNIT_AURA", "player")
+    assert(not fury:IsVisible() and furyReads == reads and not furyToggle.enabled)
+    assert(IsShown(hammer) and IsShown(castShield))
+    outOfRange = true
+    Fire("SPELL_RANGE_CHECK_UPDATE")
+    assert(hammer.icon.gray and hammer.label:GetText() == "距離過遠" and not hammer.border.shown)
+    outOfRange, oom = false, true
+    Fire("SPELL_UPDATE_USABLE")
+    assert(hammer.icon.gray and hammer.label:GetText() == "法力不足")
+    oom, cooling = false, true
+    Fire("SPELL_UPDATE_COOLDOWN")
+    assert(not IsShown(hammer))
+    cooling = false
+    Fire("SPELL_UPDATE_COOLDOWN")
+    assert(IsShown(hammer) and hammer.border.shown and hammer.label:GetText() == "憤怒之錘")
+    for _, case in ipairs({
+        {false, true, false, 0.1}, {true, false, false, 0.1}, {true, true, true, 0},
+        {true, true, false, 0.201}, {true, true, false, false},
+    }) do
+        target, canAttack, dead, health = unpack(case)
+        Fire("PLAYER_TARGET_CHANGED")
+        assert(not IsShown(hammer), "未知、友善、死亡、未進斬殺線的目標不應提示")
+    end
+    health = 0.1
+    Fire("UNIT_HEALTH", "target")
+    assert(IsShown(hammer))
+    playerDead = true
+    Fire("PLAYER_DEAD")
+    assert(not IsShown(hammer) and not fury:IsVisible())
+    LeaveCombat()
+    assert(not fury:IsVisible())
+    CheckProtectionVisibility(false)
+    playerDead = false
+    Fire("PLAYER_ALIVE")
+    assert(fury:IsVisible() and IsShown(hammer))
+    local function Toggle(button, enabled)
+        button:SetChecked(enabled)
+        button:OnClick()
+    end
+    Toggle(hammerToggle, false)
+    Toggle(furyToggle, false)
+    assert(not IsShown(hammer) and not fury:IsVisible() and not IsListening("UNIT_HEALTH") and not watching)
+    assert(SealEchoTWSettings.showHammer == false and SealEchoTWSettings.showFury == false)
+    local count = #frames
+    Toggle(hammerToggle, true)
+    Toggle(furyToggle, true)
+    assert(IsShown(hammer) and fury:IsVisible() and #frames == count)
+    shieldRanks[1] = 0
+    Fire("TRAIT_CONFIG_UPDATED")
+    assert(not fury:IsVisible() and IsShown(hammer) and hammer.parent.offsetX == 0)
+    EnterCombat()
+    assert(IsShown(rotation) and IsShown(hammer) and not fury:IsVisible())
+    LeaveCombat()
+    layoutMenu.options["雙格切印"].select()
+    EnterCombat()
+    assert(IsShown(hammer) and hammer.parent.offsetX == 45 and not fury:IsVisible())
+    CheckRetributionButtons(true)
+    LeaveCombat()
+    ranks[1] = 0
+    Fire("TRAIT_CONFIG_UPDATED")
+    assert(not hud.shown and IsShown(hammer) and hammer.parent.anchor == UIParent and not fury:IsVisible())
+    learned = false
+    Fire("SPELLS_CHANGED")
+    assert(not IsShown(hammer) and not watching and not IsListening("UNIT_HEALTH"))
+    C_SpellBook.IsSpellKnown = function(id) return id == 24275 end
+    Fire("SPELLS_CHANGED")
+    assert(IsShown(hammer) and watching, "只學會第一級且名稱查詢無結果時仍應提示")
+    C_SpellBook.IsSpellKnown = nil
+    Fire("SPELLS_CHANGED")
+    print("PASS: 通用憤怒之錘、受限血量、斬殺門檻、距離與冷卻、防護補正義之怒、戰鬥鎖定與開關")
+end
+CheckReminders()

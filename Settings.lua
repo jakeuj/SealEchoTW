@@ -170,15 +170,21 @@ function addon.RegisterSettings(config)
     Label(singleOptions, "在「按鍵設定 → 插件」搜尋「懲戒一鍵切印」，可自行綁定 Q。", 24, -218)
     Label(singleOptions, "中央亮起時按一次快捷鍵或點一下。連按可能提早切印。", 24, -244)
     Label(singleOptions, "下方小圖示亮起時，直接左鍵點它補印，再跟著中央提示。", 24, -270)
-    Label(singleOptions, "圓點看回音層數，遮罩看回音時間，細條看聖印時間。最後 5 秒轉橘紅。", 24, -296, "GameFontHighlightSmall")
+    Label(singleOptions, "圓點看回音層數，旁邊是回音秒數。聖印細條最後 5 秒轉橘紅。", 24, -296, "GameFontHighlightSmall")
 
     Label(panel, "HUD 預覽與位置", 24, -324, "GameFontNormalLarge")
-    Label(panel, "範例中的倒數和層數用於展示。", 24, -350, "GameFontHighlightSmall")
+    local legend = Label(panel, "", 24, -350, "GameFontHighlightSmall")
     local sample = CreateFrame("Frame", nil, panel)
     sample:SetSize(184, 116)
     sample:SetPoint("TOPLEFT", panel, "TOPLEFT", 24, -384)
     local ShowCommand, ShowRighteousness, protectionSample, singleSample
     local preview = "righteousness"
+    local shieldPreview = "active"
+    local shieldHints = {
+        active = "扇形代表技能冷卻，左下是增益秒數，右上是剩餘次數。",
+        cooling = "次數提前耗盡時，圖示反灰，中央數字是冷卻剩餘秒數。",
+        ready = "沒有神聖之盾且冷卻結束時，亮青框會提醒你補盾。",
+    }
     local function RefreshPreview()
         local protection = config.isProtection()
         if protection and not protectionSample then
@@ -186,6 +192,12 @@ function addon.RegisterSettings(config)
             protectionSample:SetAllPoints(sample)
         end
         if protectionSample then protectionSample:SetShown(protection) end
+        if protection then
+            protectionSample:ShowShield(shieldPreview)
+            legend:SetText(shieldHints[shieldPreview])
+        else
+            legend:SetText("範例中的倒數和層數用於展示。")
+        end
         local active = config.isRetribution()
         local single = active and config.values.retributionLayout == "single"
         sample:SetShown(active and not single)
@@ -224,6 +236,17 @@ function addon.RegisterSettings(config)
         PreviewButton("預覽切回命令", -435, "command"),
         PreviewButton("預覽手動修正", -466, "manual"),
     }
+    local function ShieldButton(label, y, state)
+        return Button(panel, label, 229, y, 126, function()
+            shieldPreview = state
+            RefreshPreview()
+        end)
+    end
+    local shieldButtons = {
+        ShieldButton("預覽盾生效", -373, "active"),
+        ShieldButton("預覽盾耗盡", -404, "cooling"),
+        ShieldButton("預覽可補盾", -435, "ready"),
+    }
 
     local move = Button(panel, "移動 HUD", 24, -504, 112, config.move)
     local reset = Button(panel, "還原預設位置", 146, -504, 120, config.resetPosition)
@@ -239,6 +262,38 @@ function addon.RegisterSettings(config)
         config.setMinimapShown(self:GetChecked())
     end)
 
+    local function DisplayToggle(x, y, key, label, description)
+        local toggle = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+        toggle:SetSize(24, 24)
+        toggle:SetPoint("TOPLEFT", panel, "TOPLEFT", x, y)
+        local title = toggle:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        title:SetPoint("LEFT", toggle, "RIGHT", 4, 0)
+        title:SetText(label)
+        toggle:SetScript("OnClick", function(self)
+            config.setDisplayOption(key, not not self:GetChecked())
+            self:SetChecked(config.values[key] ~= false)
+        end)
+        toggle:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(label)
+            GameTooltip:AddLine(description, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        toggle:SetScript("OnLeave", function(self)
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+        return function()
+            toggle:SetChecked(config.values[key] ~= false)
+            toggle:SetEnabled(config.canEditDisplay())
+        end
+    end
+    local RefreshHammer = DisplayToggle(184, -556, "showHammer", "憤怒之錘提示",
+        "所有聖騎士都能用。敵人生命值降到 20% 以下時提示，技能冷卻時隱藏。請用原本的快捷鍵施放。")
+    local RefreshFury = DisplayToggle(334, -556, "showFury", "防護補正義之怒",
+        "防護模式離戰且缺少正義之怒時，左鍵點圖示補上。進戰時自動隱藏。")
+    local RefreshCombatOnly = DisplayToggle(229, -320, "combatOnly", "僅戰鬥中顯示 HUD",
+        "取消勾選可讓防護主 HUD 在離戰時常駐。懲戒主 HUD 只在戰鬥中顯示。憤怒之錘和正義之怒各有獨立開關。")
+
     local function Refresh(resetDraft)
         status:SetText(config.getStatus() or "")
         local single = config.values.retributionLayout == "single"
@@ -248,17 +303,24 @@ function addon.RegisterSettings(config)
         singleOptions:SetShown(single)
         local key = config.getRotationKey()
         binding:SetText("懲戒一鍵切印　" .. (key and key ~= "" and key or "未綁定，可用滑鼠左鍵"))
-        previewButtons[4]:SetShown(single)
         stacks:Update()
         style:Update()
         RefreshCommand(resetDraft)
         RefreshRighteousness(resetDraft)
         RefreshPreview()
-        for _, button in ipairs(previewButtons) do button:SetEnabled(config.isRetribution()) end
+        local protection = config.isProtection()
+        for index, button in ipairs(previewButtons) do
+            button:SetShown(not protection and (index ~= 4 or single))
+            button:SetEnabled(config.isRetribution())
+        end
+        for _, button in ipairs(shieldButtons) do button:SetShown(protection) end
         local canMove = config.canMove()
         move:SetEnabled(canMove)
         reset:SetEnabled(canMove)
         minimap:SetChecked(not config.values.minimap.hidden)
+        RefreshHammer()
+        RefreshFury()
+        RefreshCombatOnly()
     end
     local function OnShow()
         RefreshWeapon()
